@@ -2302,6 +2302,99 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('subfamily_unknown_statement');
           }
         }
+        // Guard — description fragment cleanup, round 16 (v2 of
+        // the round 15 fix D, which was dropped): an earlier scrub
+        // can leave a verbless noun-phrase fragment standing as
+        // its own sentence (round 14 T7: "An integrated trackpad
+        // with standard keyboard layout." — what the MacBook
+        // chassis scrub left behind; the same shape recurred in
+        // the round 14 latency runs: "A dark keyboard with
+        // trackpad."). Round 15's specced rule — no finite verb,
+        // short, no digit — also killed three legitimate
+        // sentences in the round 14 outputs, because listing
+        // prose states facts in participle-led predicate
+        // shorthand ("Displayed with retail anti-theft tether and
+        // pricing placard.", "Plugged into a European recessed
+        // wall socket."). A first v2 draft fixed those and then
+        // failed guard13: terse ADJECTIVE-led spec sentences in
+        // car listings ("Right-hand drive.", "Silver hatchback
+        // with right-hand drive.", "Right-hand-drive layout
+        // visible from the interior seating and steering
+        // position.") are deliberate shorthand carrying real
+        // facts, not debris. Both observed real fragments share
+        // the narrower shape the scrubs actually leave: an
+        // ARTICLE-led noun phrase (A/An/The ...) that retains a
+        // "with" modifier — the governed noun phrase whose verb
+        // phrase was cut away. V2 therefore drops a sentence
+        // only when ALL of these hold:
+        //   - it is not the first sentence (an opening noun
+        //     phrase is the model's chosen lead-in; the fridge's
+        //     "A freestanding top-freezer refrigerator in white
+        //     with vertical door handles." is one);
+        //   - it contains no verb from the finite set, is under
+        //     12 words, and contains no digit;
+        //   - it is article-led and contains "with";
+        // and NEVER drops a sentence when any exemption holds:
+        //   - its first word is a participle form (a past
+        //     participle or -ing form in predicate shorthand:
+        //     Displayed, Plugged, Placed); -ed/-ing tokens that
+        //     are not participles at all (something, during,
+        //     king, ...) do not earn the exemption, and when in
+        //     doubt the sentence is kept;
+        //   - it carries a fact anchor (brand, logo, model,
+        //     serial, plug, socket, outlet, switch, port, screen,
+        //     year) — the plug sentences carry the facts the plug
+        //     caution depends on;
+        //   - it states an honesty caveat ("... not tested / not
+        //     verified / not assessed", "untested"): this
+        //     pipeline keeps uncertainty visible on purpose, and
+        //     debris cleanup must not remove a caveat;
+        //   - dropping it would blank the description.
+        // The T7 fragment qualifies on every axis: no verb from
+        // the finite set, 7 words, no digit, article-led with a
+        // "with" modifier (its participle "integrated" sits
+        // mid-phrase, modifying a noun), no anchor, no caveat.
+        // This guard runs last in the chain so it sees the final
+        // description text.
+        if (typeof p.short_description === 'string' && p.short_description.trim()) {
+          const FRAG_VERBS16 = new Set(['is', 'are', 'was', 'were', 'has', 'have', 'had',
+            'shows', 'show', 'shown', 'features', 'feature', 'featured',
+            'includes', 'include', 'included', 'sits', 'sit', 'comes', 'come',
+            'appears', 'appear', 'remains', 'remain', 'offers', 'offer',
+            'provides', 'provide', 'uses', 'use', 'used', 'rests', 'rest',
+            'stands', 'stand', 'contains', 'contain', 'holds', 'hold',
+            'displays', 'display', 'presents', 'present', 'reads', 'read',
+            'looks', 'look', 'seems', 'seem', 'being', 'been', 'be']);
+          const FRAG_ARTICLE16 = new Set(['a', 'an', 'the']);
+          const FRAG_ANCHOR16 = /\b(?:brand|logo|model|serial|manufacturer|plug|socket|outlet|switch|switchboard|port|screen|years?)\b/i;
+          const FRAG_CAVEAT16 = /\bnot\s+(?:tested|verified|assessed|confirmed)\b|\buntested\b/i;
+          const FRAG_NONPART16 = new Set(['something', 'nothing', 'anything', 'everything',
+            'during', 'morning', 'evening', 'ceiling', 'king', 'ring', 'string', 'thing']);
+          const fragTokens16 = (s) => s.toLowerCase().match(/[a-z]+/g) || [];
+          const sentences16 = p.short_description.split(/(?<=[.!?])\s+/);
+          if (sentences16.length > 1) {
+            const kept16 = [sentences16[0]];
+            let fragFired16 = false;
+            for (const s of sentences16.slice(1)) {
+              const toks16 = fragTokens16(s);
+              const wordCount16 = s.trim().split(/\s+/).filter(Boolean).length;
+              const first16 = toks16[0] || '';
+              const participleLed16 = first16.length > 3 &&
+                /(?:ed|ing)$/.test(first16) && !FRAG_NONPART16.has(first16);
+              const isFragment16 = toks16.length > 0 &&
+                !toks16.some((t) => FRAG_VERBS16.has(t)) &&
+                wordCount16 < 12 && !/\d/.test(s) &&
+                FRAG_ARTICLE16.has(first16) &&
+                !participleLed16 && !FRAG_ANCHOR16.test(s) && !FRAG_CAVEAT16.test(s);
+              if (isFragment16) { fragFired16 = true; continue; }
+              kept16.push(s);
+            }
+            if (fragFired16 && kept16.some((s) => s.trim())) {
+              p.short_description = tidyText(kept16.join(' '));
+              appliedGuards.push('description_fragment_cleanup');
+            }
+          }
+        }
       }
     }
 
