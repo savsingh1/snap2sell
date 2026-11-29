@@ -2468,6 +2468,92 @@ functions.http('analyzeProduct', async (req, res) => {
             }
           }
         }
+        // Round 18 guard — blender grinder-scrub: a bullet
+        // blender is not a mixer grinder, but the model
+        // sometimes labels its small cup a grinder cup (round
+        // 17 T14: "Small blending cup/grinder cup"), implying a
+        // grinding function the listing never established — all
+        // three graders flagged it. Deterministic cleanup,
+        // scoped to the structured fields where the claim does
+        // damage (included_accessories, suggested_title); the
+        // description is the model's own prose and is left
+        // alone. Fires only when the product is blender-family
+        // AND its product_name does not itself contain
+        // "Grinder": a Mixer Grinder result (round 17 T13) and
+        // any true grinder (a coffee grinder) keep their
+        // grinder wording byte-identical. Two shapes:
+        //   - a compound "X/grinder cup" collapses to "X" (the
+        //     slash offered two names for one cup; the blending
+        //     name is the product's own);
+        //   - a standalone "grinder cup" becomes "blending
+        //     cup", first-letter case preserved.
+        // Entries carrying no "grinder cup" text return
+        // untouched, so nothing else in the list can shift.
+        // The "grinding cup" variant (round 17 lat3 T14:
+        // "Small blending/grinding cup with base cap") is the
+        // same slip and is covered by the same patterns: a
+        // compound whose first half already ends in "cup"
+        // collapses to that half; a compound whose first half
+        // lacks "cup" trades the slash phrase for " cup".
+        if (/\bblender\b/i.test(`${p.product_name || ''} ${p.product_family || ''}`) &&
+            !/grinder/i.test(p.product_name || '')) {
+          const scrubGrinderCup18 = (s) => {
+            if (typeof s !== 'string' || !/grind(?:er|ing)\s+cup\b/i.test(s)) return s;
+            const collapsed18 = s
+              .replace(/(\bcup)\s*\/\s*grind(?:er|ing)\s+cup\b/gi, '$1')
+              .replace(/\s*\/\s*grind(?:er|ing)\s+cup\b/gi, ' cup');
+            const renamed18 = collapsed18.replace(/\bgrind(?:er|ing)\s+cup\b/gi,
+              (m) => (/^[A-Z]/.test(m) ? 'Blending cup' : 'blending cup'));
+            return tidyText(renamed18);
+          };
+          let grinderFired18 = false;
+          if (Array.isArray(p.included_accessories)) {
+            const before18 = p.included_accessories;
+            const after18 = before18.map(scrubGrinderCup18)
+              .filter((s) => typeof s !== 'string' || s.trim());
+            if (JSON.stringify(after18) !== JSON.stringify(before18)) {
+              p.included_accessories = after18;
+              grinderFired18 = true;
+            }
+          }
+          if (typeof p.suggested_title === 'string') {
+            const title18 = scrubGrinderCup18(p.suggested_title);
+            if (title18 !== p.suggested_title) {
+              p.suggested_title = title18;
+              grinderFired18 = true;
+            }
+          }
+          if (grinderFired18) appliedGuards.push('blender_grinder_scrub');
+        }
+        // Round 18 guard — colour Clear completion: the model's
+        // own text sometimes states a clear part the colour list
+        // omits (round 17 T14: colour "Silver, Black" while the
+        // description says "tall clear plastic blending cup" —
+        // all three graders flagged the mismatch; the sibling
+        // T1 output carried "Clear" for the same cups). When the
+        // colour list has no Clear token but the model's own
+        // description or accessories use the word "clear", the
+        // token is appended in the list's own comma format. The
+        // evidence is the model's words only — nothing is
+        // inferred from the photo — so outputs whose text never
+        // says "clear", and outputs already carrying Clear,
+        // stay byte-identical. Any category; this block runs
+        // for recognized results only, so refusals are
+        // untouched.
+        if (typeof p.color === 'string') {
+          const colorTokens18 = p.color.split(',')
+            .map((t) => t.trim().toLowerCase()).filter(Boolean);
+          if (!colorTokens18.includes('clear')) {
+            const clearEvidence18 = [
+              typeof p.short_description === 'string' ? p.short_description : '',
+              ...(Array.isArray(p.included_accessories) ? p.included_accessories : []),
+            ].join(' ');
+            if (/\bclear\b/i.test(clearEvidence18)) {
+              p.color = p.color.trim() ? `${p.color.trim()}, Clear` : 'Clear';
+              appliedGuards.push('color_clear_completion');
+            }
+          }
+        }
       }
     }
 
