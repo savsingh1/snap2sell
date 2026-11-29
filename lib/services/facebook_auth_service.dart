@@ -108,11 +108,15 @@ class SdkFacebookAuthService implements FacebookAuthService {
   static const loginFailedMessage =
       'Facebook sign-in failed. Nothing has been connected.';
 
-  /// Permissions requested at login: identity only. The catalog route's
-  /// permissions (catalog_management, business_management) additionally
-  /// need Meta App Review and are requested separately when that route
-  /// is set up — see docs/facebook-catalog-sync.md.
-  static const loginPermissions = ['public_profile', 'email'];
+  /// Permissions requested at login: public_profile only. The email
+  /// scope is deliberately NOT requested: for apps on Meta's current
+  /// Facebook Login setup it is rejected with "Invalid Scopes: email"
+  /// until Advanced Access is granted, and the connection only needs
+  /// the display name, which public_profile provides. The catalog
+  /// route's permissions (catalog_management, business_management)
+  /// additionally need Meta App Review and are requested separately
+  /// when that route is set up — see docs/facebook-catalog-sync.md.
+  static const loginPermissions = ['public_profile'];
 
   /// Completes when the initial SDK session check has settled. [state]
   /// and [connectedUserName] are final for the pre-login session once
