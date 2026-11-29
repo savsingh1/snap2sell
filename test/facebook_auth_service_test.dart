@@ -152,7 +152,10 @@ void main() {
       expect(auth.state, FacebookConnectionState.connected);
       expect(auth.connectedUserName, 'Jamie Seller');
       expect(requestedPermissions, contains('public_profile'));
-      expect(requestedPermissions, contains('email'));
+      // The email scope is deliberately NOT requested: Meta rejects it
+      // with "Invalid Scopes: email" for this app until Advanced Access
+      // is granted, and the connection only needs the display name.
+      expect(requestedPermissions, isNot(contains('email')));
       // Identity only: catalog permissions need App Review and must
       // not be requested here.
       expect(requestedPermissions, isNot(contains('catalog_management')));
