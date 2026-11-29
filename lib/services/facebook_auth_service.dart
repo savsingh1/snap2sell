@@ -1,3 +1,6 @@
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter_facebook_auth/flutter_facebook_auth.dart';
+
 import 'config.dart';
 
 /// Connection state of the seller's Facebook account.
@@ -13,8 +16,7 @@ enum FacebookConnectionState {
   /// app — see docs/facebook-app-setup.md.
   notConfigured,
 
-  /// A Meta app id is configured but no user is logged in (or the SDK
-  /// integration has not been wired yet — see the setup doc).
+  /// A Meta app id is configured but no user is logged in.
   disconnected,
 
   /// Facebook Login completed and a token is held by the SDK layer.
@@ -38,10 +40,10 @@ class FacebookAuthResult {
 
 /// Facebook Login integration layer.
 ///
-/// The production implementation will wrap the official Facebook Login
-/// SDK for Flutter (flutter_facebook_auth) once the owner registers a
-/// Meta app and supplies its id. Until then the app ships
-/// [ConfigGatedFacebookAuthService], which reports state honestly.
+/// The production implementation is [SdkFacebookAuthService], which
+/// wraps the official Facebook Login SDK for Flutter
+/// (flutter_facebook_auth) and only ever reports a connected state when
+/// the SDK actually holds a session for the user.
 abstract interface class FacebookAuthService {
   /// True when a Meta app id is present in the build config.
   bool get isConfigured;
@@ -56,20 +58,37 @@ abstract interface class FacebookAuthService {
   Future<void> disconnect();
 }
 
-/// Default [FacebookAuthService] used until the SDK layer is wired.
+/// Production [FacebookAuthService] backed by the official Facebook
+/// Login SDK (flutter_facebook_auth).
 ///
-/// Behaviour is driven entirely by [AppConfig.facebookAppId]:
-/// - No app id → [FacebookConnectionState.notConfigured]; connect()
-///   fails with the setup explanation.
-/// - App id present → [FacebookConnectionState.disconnected]; connect()
-///   still fails honestly, because the SDK package is only added once a
-///   real app id exists to configure it with (docs/facebook-app-setup.md,
-///   final step). It NEVER reports a connected state.
-class ConfigGatedFacebookAuthService implements FacebookAuthService {
-  ConfigGatedFacebookAuthService({String? appId})
-      : _appId = appId ?? AppConfig.facebookAppId;
+/// Behaviour is driven by [AppConfig.facebookAppId]:
+/// - No app id (an explicitly empty FACEBOOK_APP_ID define) →
+///   [FacebookConnectionState.notConfigured]; connect() fails with the
+///   setup explanation and the SDK is never touched.
+/// - App id present → the SDK session is restored asynchronously at
+///   construction (await [sessionReady] to observe the settled state);
+///   the state is [FacebookConnectionState.connected] only when the SDK
+///   holds an access token, otherwise
+///   [FacebookConnectionState.disconnected].
+/// - connect() runs the real SDK login flow. A cancelled or failed
+///   login returns an honest failure and never flips the state to
+///   connected.
+class SdkFacebookAuthService implements FacebookAuthService {
+  SdkFacebookAuthService({String? appId, FacebookAuth? sdk})
+      : _appId = appId ?? AppConfig.facebookAppId,
+        _sdk = sdk ?? FacebookAuth.instance {
+    _state = isConfigured
+        ? FacebookConnectionState.disconnected
+        : FacebookConnectionState.notConfigured;
+    _sessionReady = _restoreSession();
+  }
 
   final String _appId;
+  final FacebookAuth _sdk;
+
+  late FacebookConnectionState _state;
+  String? _connectedUserName;
+  late final Future<void> _sessionReady;
 
   /// Message shown when no Meta app id is configured.
   static const notConfiguredMessage =
@@ -77,34 +96,143 @@ class ConfigGatedFacebookAuthService implements FacebookAuthService {
       'has to register Snap2Sell with Meta (a one-time setup) before '
       'anyone can connect a Facebook account here.';
 
-  /// Message shown when an app id exists but the SDK is not wired yet.
-  static const sdkNotWiredMessage =
-      'Facebook Login is configured but its sign-in component still '
-      'needs to be switched on by the app owner. Nothing has been '
-      'connected.';
+  /// Message shown when the user backs out of the Facebook login flow.
+  static const loginCancelledMessage =
+      'Facebook sign-in was cancelled. Nothing has been connected.';
+
+  /// Message shown when a login flow is already running.
+  static const loginInProgressMessage =
+      'A Facebook sign-in is already in progress.';
+
+  /// Message shown when the SDK reports a login failure with no detail.
+  static const loginFailedMessage =
+      'Facebook sign-in failed. Nothing has been connected.';
+
+  /// Permissions requested at login: identity only. The catalog route's
+  /// permissions (catalog_management, business_management) additionally
+  /// need Meta App Review and are requested separately when that route
+  /// is set up — see docs/facebook-catalog-sync.md.
+  static const loginPermissions = ['public_profile', 'email'];
+
+  /// Completes when the initial SDK session check has settled. [state]
+  /// and [connectedUserName] are final for the pre-login session once
+  /// this completes.
+  Future<void> get sessionReady => _sessionReady;
 
   @override
   bool get isConfigured => _appId.isNotEmpty;
 
   @override
-  FacebookConnectionState get state => isConfigured
-      ? FacebookConnectionState.disconnected
-      : FacebookConnectionState.notConfigured;
+  FacebookConnectionState get state => _state;
 
   @override
-  String? get connectedUserName => null;
+  String? get connectedUserName => _connectedUserName;
+
+  Future<void> _restoreSession() async {
+    if (!isConfigured) return;
+    try {
+      final token = await _sdk.accessToken;
+      if (token != null) {
+        _connectedUserName = await _fetchUserName(token);
+        _state = FacebookConnectionState.connected;
+      }
+    } catch (_) {
+      // The SDK could not be reached (for example a build whose native
+      // Facebook configuration is incomplete). Stay disconnected —
+      // never claim a connection that could not be verified.
+    }
+  }
+
+  /// Best-effort display name for a held token. A limited-login token
+  /// carries the name itself; a classic token goes through the Graph
+  /// API. Any failure leaves the name unknown rather than inventing one.
+  Future<String?> _fetchUserName(AccessToken token) async {
+    if (token is LimitedToken) {
+      return token.userName.isNotEmpty ? token.userName : null;
+    }
+    try {
+      final data = await _sdk.getUserData(fields: 'name');
+      final name = data['name'];
+      return name is String && name.isNotEmpty ? name : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _connectedMessage() => _connectedUserName == null
+      ? 'Connected to Facebook.'
+      : 'Connected to Facebook as $_connectedUserName.';
 
   @override
   Future<FacebookAuthResult> connect() async {
     if (!isConfigured) {
       return FacebookAuthResult.failure(notConfiguredMessage);
     }
-    return FacebookAuthResult.failure(sdkNotWiredMessage);
+    await _sessionReady;
+    if (_state == FacebookConnectionState.connected) {
+      return FacebookAuthResult.success(_connectedMessage());
+    }
+
+    final LoginResult result;
+    try {
+      result = await _sdk.login(
+        permissions: loginPermissions,
+        // Classic login: the connection is used for identity and the
+        // Graph-backed catalog route, which a limited-login token
+        // cannot serve.
+        loginTracking: LoginTracking.enabled,
+      );
+    } on PlatformException catch (e) {
+      final detail = e.message ?? e.code;
+      return FacebookAuthResult.failure(
+        'Facebook sign-in could not be started ($detail). '
+        'Nothing has been connected.',
+      );
+    } catch (_) {
+      return FacebookAuthResult.failure(
+        'Facebook sign-in could not be started. '
+        'Nothing has been connected.',
+      );
+    }
+
+    switch (result.status) {
+      case LoginStatus.success:
+        final token = result.accessToken;
+        if (token == null) {
+          return FacebookAuthResult.failure(
+            'Facebook sign-in finished without a session. '
+            'Nothing has been connected.',
+          );
+        }
+        _connectedUserName = await _fetchUserName(token);
+        _state = FacebookConnectionState.connected;
+        return FacebookAuthResult.success(_connectedMessage());
+      case LoginStatus.cancelled:
+        return FacebookAuthResult.failure(loginCancelledMessage);
+      case LoginStatus.operationInProgress:
+        return FacebookAuthResult.failure(loginInProgressMessage);
+      case LoginStatus.failed:
+        final detail = result.message;
+        return FacebookAuthResult.failure(
+          detail == null || detail.isEmpty
+              ? loginFailedMessage
+              : 'Facebook sign-in failed: $detail. '
+                  'Nothing has been connected.',
+        );
+    }
   }
 
   @override
   Future<void> disconnect() async {
-    // Nothing is ever connected in this implementation, so there is
-    // nothing to tear down.
+    if (!isConfigured) return;
+    await _sessionReady;
+    try {
+      await _sdk.logOut();
+    } catch (_) {
+      // Even if the SDK call fails, drop the local session view: the
+      // user asked to disconnect, so the state must not claim otherwise.
+    }
+    _connectedUserName = null;
+    _state = FacebookConnectionState.disconnected;
   }
 }
