@@ -27,12 +27,23 @@ jobs:
       - run: flutter analyze
       - run: flutter test
 
+      # Sign the release APK with the SAME upload key as the Play AAB
+      # builds, so every test APK carries an identical signature and
+      # Android installs new builds over the old one (no uninstall).
+      - name: Decode upload keystore
+        run: echo "${{ secrets.UPLOAD_KEYSTORE_BASE64 }}" | base64 -d > android/app/upload-key.p12
+
       # Real AI vision goes through the Snap2Sell backend (Cloud Function),
       # which holds the Gemini key in Secret Manager. The app only needs the
       # backend URL + app secret as GitHub Actions secrets. Without them the
       # app builds with the offline mock AI (demo data).
       - run: flutter build apk --debug --dart-define=AI_BACKEND_URL=${{ secrets.AI_BACKEND_URL }} --dart-define=APP_API_SECRET=${{ secrets.APP_API_SECRET }}
-      - run: flutter build apk --release --dart-define=AI_BACKEND_URL=${{ secrets.AI_BACKEND_URL }} --dart-define=APP_API_SECRET=${{ secrets.APP_API_SECRET }}
+      - name: Build release APK (upload-key signed)
+        env:
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          UPLOAD_KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
+          UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: flutter build apk --release --build-number=${{ github.run_number }} --dart-define=AI_BACKEND_URL=${{ secrets.AI_BACKEND_URL }} --dart-define=APP_API_SECRET=${{ secrets.APP_API_SECRET }}
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
