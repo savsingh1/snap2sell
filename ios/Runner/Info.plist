@@ -66,5 +66,30 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<!-- Facebook Login (flutter_facebook_auth). The app id is public
+	     config matching the Meta app "Snap2Sell". -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>fb1138937485670119</string>
+			</array>
+		</dict>
+	</array>
+	<key>FacebookAppID</key>
+	<string>1138937485670119</string>
+	<!-- Client Token from the Meta app dashboard (Snap2Sell >
+	     Settings > Advanced > Security). App config that ships
+	     inside the app; required for the Facebook SDK to initialise. -->
+	<key>FacebookClientToken</key>
+	<string>fbede7ecea446142dba431ff21ae8241</string>
+	<key>FacebookDisplayName</key>
+	<string>Snap2Sell</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>fbapi</string>
+		<string>fb-messenger-share-api</string>
+	</array>
 </dict>
 </plist>
