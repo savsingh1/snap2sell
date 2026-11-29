@@ -25,9 +25,19 @@ class SellHubScreen extends StatefulWidget {
 }
 
 class _SellHubScreenState extends State<SellHubScreen> {
-  final FacebookAuthService _facebookAuth = ConfigGatedFacebookAuthService();
+  final SdkFacebookAuthService _facebookAuth = SdkFacebookAuthService();
   final MarketplaceHandoffService _handoff = MarketplaceHandoffService();
   bool _handoffRunning = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // If the Facebook SDK still holds a session from a previous launch,
+    // the connection card flips to Connected once the check settles.
+    _facebookAuth.sessionReady.then((_) {
+      if (mounted) setState(() {});
+    });
+  }
 
   Future<void> _connectFacebook() async {
     final result = await _facebookAuth.connect();
@@ -120,6 +130,7 @@ class _SellHubScreenState extends State<SellHubScreen> {
           const SizedBox(height: 20),
           _FacebookConnectionCard(
             state: _facebookAuth.state,
+            userName: _facebookAuth.connectedUserName,
             onConnect: _connectFacebook,
           ),
           const SizedBox(height: 20),
@@ -148,10 +159,12 @@ class _SellHubScreenState extends State<SellHubScreen> {
 class _FacebookConnectionCard extends StatelessWidget {
   const _FacebookConnectionCard({
     required this.state,
+    required this.userName,
     required this.onConnect,
   });
 
   final FacebookConnectionState state;
+  final String? userName;
   final VoidCallback onConnect;
 
   @override
@@ -171,8 +184,10 @@ class _FacebookConnectionCard extends StatelessWidget {
         ),
       FacebookConnectionState.connected => (
           'Connected',
-          'Your Facebook account is connected for the Shop/catalog '
-              'route.',
+          userName == null
+              ? 'Your Facebook account is connected for the '
+                  'Shop/catalog route.'
+              : 'Connected as $userName for the Shop/catalog route.',
         ),
     };
 
