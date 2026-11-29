@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Facebook Login (flutter_facebook_auth). The app id is public
+         config: it ships inside the app and matches the Meta app
+         "Snap2Sell" at developers.facebook.com. -->
+    <string name="facebook_app_id">1138937485670119</string>
+    <string name="fb_login_protocol_scheme">fb1138937485670119</string>
+    <!-- Client Token from the Meta app dashboard (Snap2Sell ->
+         Settings -> Advanced -> Security). App config that ships
+         inside the app; required for the Facebook SDK to initialise. -->
+    <string name="facebook_client_token">fbede7ecea446142dba431ff21ae8241</string>
+</resources>
