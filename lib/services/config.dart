@@ -33,13 +33,18 @@ class AppConfig {
   ///   flutter run --dart-define=FACEBOOK_APP_ID=... \
   ///               --dart-define=AI_BACKEND_URL=... (etc.)
   ///
-  /// CONFIG REQUIRED: empty until the owner registers a Meta app for
-  /// Snap2Sell (exact steps in docs/facebook-app-setup.md). While empty,
-  /// every Facebook connection feature runs in an honest "not configured"
-  /// state — the app never pretends a Facebook account is connected.
+  /// The owner registered Snap2Sell as a Meta app (steps in
+  /// docs/facebook-app-setup.md), so the registered app id is the
+  /// built-in default and builds work with or without the dart-define;
+  /// an explicit define still wins when CI passes one. The app id is
+  /// public config — it ships inside every app binary — not a secret.
+  /// An explicitly empty define (--dart-define=FACEBOOK_APP_ID=) puts
+  /// every Facebook connection feature back into the honest
+  /// "not configured" state; the app never pretends a Facebook account
+  /// is connected.
   static const String facebookAppId = String.fromEnvironment(
     'FACEBOOK_APP_ID',
-    defaultValue: '',
+    defaultValue: '1138937485670119',
   );
 
   static bool get hasFacebookAppId => facebookAppId.isNotEmpty;
