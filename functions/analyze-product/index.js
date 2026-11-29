@@ -1470,6 +1470,30 @@ functions.http('analyzeProduct', async (req, res) => {
               suppressionFired = true;
             }
           }
+          // Round 17 — low-res finish strip: under the same
+          // low-res state, a surface-finish adjective is as
+          // unverifiable as the wear claims suppressed above
+          // (round 16 T4: a 403x403 fridge described as a "white
+          // textured finish" — no finish texture is legible at
+          // that size). The adjectives textured / glossy / matte /
+          // brushed come out only where they directly modify
+          // "finish" ("white textured finish" -> "white finish");
+          // the noun itself and every other wording stay. Scoped
+          // to the adjective + finish pair, so a full-res wording
+          // like "brushed metallic silver" is outside the rule
+          // twice over (no low-res state, no "finish"). Removing
+          // an adjective can never blank the description.
+          if (typeof p.short_description === 'string' && p.short_description.trim()) {
+            const FINISH_ADJ17 = /\b(?:textured|glossy|matte|brushed)\s+(?=finish\b)/gi;
+            let stripped17 = p.short_description.replace(FINISH_ADJ17, '');
+            if (stripped17 !== p.short_description) {
+              if (/^[a-z]/.test(stripped17) && /^[A-Z]/.test(p.short_description)) {
+                stripped17 = stripped17.charAt(0).toUpperCase() + stripped17.slice(1);
+              }
+              p.short_description = stripped17;
+              appliedGuards.push('low_res_finish_strip');
+            }
+          }
           if (suppressionFired) appliedGuards.push('low_res_damage_suppression');
         }
         // Guard — mismatch descriptor scrub: the round 8 scrub
@@ -1647,10 +1671,37 @@ functions.http('analyzeProduct', async (req, res) => {
               keptSentences.push(joined + trail);
             }
             let next = tidyText(keptSentences.join(' '));
+            // Round 17 — caution dedupe: the model sometimes writes
+            // its own plug-compatibility caution and the appended
+            // standard caution then says the same thing twice
+            // (round 16 T2: "Shown plugged into a European-style
+            // wall socket; North American buyers will need to
+            // verify electrical compatibility." followed by the
+            // appended plug caution — flagged by all three
+            // graders). When a surviving sentence of the model's
+            // own text already pairs a plug/socket/outlet mention
+            // with verification semantics (verify / check / confirm
+            // / compatibility / compatible / will need to), the
+            // append is skipped. Judged on the post-neutralization
+            // text, so a verify sentence that itself carried a
+            // spec assertion and was dropped earns the standard
+            // caution as before; the neutralization above is
+            // untouched either way, and the model's own sentence is
+            // never removed. The two standard cautions are excluded
+            // from the scan — they are the append, not the model's
+            // text. The dedupe gates BOTH appends below: the T2
+            // wording ("wall socket") also matches the switch
+            // trigger, so gating only the plug append would let
+            // the switch variant land as the duplicate instead.
+            const OWN_VERIFY17 = (s) =>
+              /\b(?:plugs?|plugged|plugging|sockets?|outlets?)\b/i.test(s) &&
+              /\b(?:verify|verifies|verified|check|checks|checked|confirm|confirms|confirmed|compatibility|compatible|will\s+need\s+to)\b/i.test(s);
+            const hasOwnVerify17 = next.split(/(?<=[.!?])\s+/)
+              .some((s) => s !== PLUG_CAUTION && s !== SWITCH_CAUTION && OWN_VERIFY17(s));
             // Exactly one neutral caution when a plug or outlet is
             // in play — judged on the original text, so a dropped
             // spec sentence still earns the caution.
-            if (/\b(?:plug|outlet|socket)\b/i.test(original) &&
+            if (/\b(?:plug|outlet|socket)\b/i.test(original) && !hasOwnVerify17 &&
                 !/voltage compatibility|verify[^.]*\bvoltage\b/i.test(next)) {
               next = next ? `${next} ${PLUG_CAUTION}` : PLUG_CAUTION;
             }
@@ -1671,7 +1722,8 @@ functions.http('analyzeProduct', async (req, res) => {
             // the one wording the model actually used. The trigger
             // now accepts the switchboard forms (with or without
             // "wall").
-            if (!/voltage compatibility|verify[^.]*\bvoltage\b/i.test(next) &&
+            if (!hasOwnVerify17 &&
+                !/voltage compatibility|verify[^.]*\bvoltage\b/i.test(next) &&
                 /\b(?:wall\s+switch(?:board)?|switch\s+panel|switchboard|wall\s+outlet|power\s+outlet|wall\s+socket)\b/i.test(original)) {
               next = next ? `${next} ${SWITCH_CAUTION}` : SWITCH_CAUTION;
             }
@@ -2053,6 +2105,18 @@ functions.http('analyzeProduct', async (req, res) => {
             p.short_description = rest.charAt(0).toUpperCase() + rest.slice(1);
             layoutFired = true;
           }
+          // Round 17 — dominant-subject opener: the model
+          // sometimes opens the property description with a
+          // meta-announcement instead of the description itself
+          // (round 16 T9: "Dominant subject is a single-family
+          // home featuring ..."). The exact prefix comes off the
+          // first sentence and the following word is capitalized;
+          // the rest of the description is untouched.
+          if (p.short_description.startsWith('Dominant subject is ')) {
+            const rest = p.short_description.slice('Dominant subject is '.length);
+            p.short_description = rest.charAt(0).toUpperCase() + rest.slice(1);
+            layoutFired = true;
+          }
           // Round 14: the same phrase can sit inside the first
           // sentence, modifying the property-type noun, where the
           // leading anchor cannot see it (round 13 T9: "The photo
@@ -2093,7 +2157,16 @@ functions.http('analyzeProduct', async (req, res) => {
               }
             }
           }
-          const WALKOUT_ITEM = String.raw`(?:a\s+|an\s+|the\s+)?walk-?out\s+lower\s+level\s+entrance\b`;
+          // Round 17: the item pattern widens to the spelling
+          // variants the model actually rotates through — round
+          // 16 T9 wrote "a walkout lower-level entrance", where
+          // "walkout" has no hyphen at all and "lower-level"
+          // carries the hyphen the old `lower\s+level` could not
+          // see, so the item survived the round 13 removal. The
+          // pattern now accepts walkout / walk-out / walk out and
+          // lower level / lower-level; the removal shapes and the
+          // sentence-start protection below are unchanged.
+          const WALKOUT_ITEM = String.raw`(?:a\s+|an\s+|the\s+)?walk[-\s]?out\s+lower[-\s]level\s+entrance\b`;
           if (new RegExp(WALKOUT_ITEM, 'i').test(p.short_description)) {
             let next = p.short_description;
             // "ITEM, " — first or middle list item. An item that
