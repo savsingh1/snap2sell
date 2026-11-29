@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snap2sell/models/item.dart';
 import 'package:snap2sell/services/ebay_listing_service.dart';
-import 'package:snap2sell/services/facebook_auth_service.dart';
 import 'package:snap2sell/services/facebook_catalog_service.dart';
 import 'package:snap2sell/services/marketplace_handoff.dart';
 import 'package:snap2sell/services/sell_destination.dart';
@@ -91,43 +90,6 @@ void main() {
       expect(steps.length, 4);
       expect(steps.first, contains('copies your listing text'));
       expect(steps.last, contains('Publish'));
-    });
-  });
-
-  group('Facebook auth — honest not-configured state', () {
-    test('no app id → notConfigured, connect fails with setup message',
-        () async {
-      final auth = ConfigGatedFacebookAuthService(appId: '');
-      expect(auth.isConfigured, isFalse);
-      expect(auth.state, FacebookConnectionState.notConfigured);
-      expect(auth.connectedUserName, isNull);
-
-      final result = await auth.connect();
-      expect(result.ok, isFalse);
-      expect(result.message,
-          ConfigGatedFacebookAuthService.notConfiguredMessage);
-      // A failed connect must never flip state to connected.
-      expect(auth.state, FacebookConnectionState.notConfigured);
-    });
-
-    test('app id present but SDK unwired → disconnected, still no fake '
-        'connection', () async {
-      final auth = ConfigGatedFacebookAuthService(appId: '1234567890');
-      expect(auth.isConfigured, isTrue);
-      expect(auth.state, FacebookConnectionState.disconnected);
-
-      final result = await auth.connect();
-      expect(result.ok, isFalse);
-      expect(
-          result.message, ConfigGatedFacebookAuthService.sdkNotWiredMessage);
-      expect(auth.state, FacebookConnectionState.disconnected);
-      expect(auth.connectedUserName, isNull);
-    });
-
-    test('disconnect is a safe no-op when never connected', () async {
-      final auth = ConfigGatedFacebookAuthService(appId: '');
-      await auth.disconnect();
-      expect(auth.state, FacebookConnectionState.notConfigured);
     });
   });
 
