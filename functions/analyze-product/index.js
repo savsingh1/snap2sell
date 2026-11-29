@@ -1483,9 +1483,17 @@ functions.http('analyzeProduct', async (req, res) => {
           // like "brushed metallic silver" is outside the rule
           // twice over (no low-res state, no "finish"). Removing
           // an adjective can never blank the description.
+          // Round 19 widening: the same adjective also comes out
+          // when exactly one colour word sits between it and
+          // "finish" (round 18 T4: "a textured white finish" —
+          // the colour word is a visible fact and stays; only
+          // the unverifiable texture claim goes, leaving "a
+          // white finish"). Two or more intervening words stay
+          // outside the rule, as before.
           if (typeof p.short_description === 'string' && p.short_description.trim()) {
+            const FINISH_COLOUR19 = /\b(?:textured|glossy|matte|brushed)\s+(?=(?:white|black|silver|grey|gray|gold|red|blue|green|brown|beige|cream)\s+finish\b)/gi;
             const FINISH_ADJ17 = /\b(?:textured|glossy|matte|brushed)\s+(?=finish\b)/gi;
-            let stripped17 = p.short_description.replace(FINISH_ADJ17, '');
+            let stripped17 = p.short_description.replace(FINISH_COLOUR19, '').replace(FINISH_ADJ17, '');
             if (stripped17 !== p.short_description) {
               if (/^[a-z]/.test(stripped17) && /^[A-Z]/.test(p.short_description)) {
                 stripped17 = stripped17.charAt(0).toUpperCase() + stripped17.slice(1);
@@ -2551,6 +2559,56 @@ functions.http('analyzeProduct', async (req, res) => {
             if (/\bclear\b/i.test(clearEvidence18)) {
               p.color = p.color.trim() ? `${p.color.trim()}, Clear` : 'Clear';
               appliedGuards.push('color_clear_completion');
+            }
+          }
+        }
+        // Round 19 guard — edition consistency: the structured
+        // name can contradict the model's own description (round
+        // 18 T3: product_name and model read "Huawei FreeBuds 5
+        // Ultimate Edition" while the model's own placard
+        // transcription in its description says "Supreme/Deluxe
+        // Edition" — the listing names an edition the photo's
+        // text never supported). The description is the model's
+        // reading of the text in the photo, so it is the
+        // authority: the canonical edition word is the FIRST
+        // edition phrase in short_description, taking the part
+        // before any "/" ("Supreme/Deluxe Edition" -> "Supreme").
+        // When the edition word in product_name differs from it,
+        // that word is replaced with the canonical word in
+        // product_name, in model (when present) and in
+        // suggested_title (the edition phrase wherever it
+        // appears there); the rest of each string is preserved
+        // exactly. No "Edition" in the name, no edition phrase
+        // in the description, or agreement between them:
+        // byte-identical. short_description itself is never
+        // touched. The swap is idempotent — after it, name and
+        // description agree, so a second run changes nothing.
+        // This guard runs last in the chain so it sees the final
+        // name, model and title text.
+        if (typeof p.product_name === 'string' && p.product_name &&
+            typeof p.short_description === 'string' && p.short_description) {
+          const nameEdition19 = p.product_name.match(/\b([A-Za-z]+)\s+Edition\b/);
+          if (nameEdition19) {
+            const descEditions19 = [...p.short_description.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
+            if (descEditions19.length > 0) {
+              const canonical19 = descEditions19[0][1].split('/')[0];
+              if (nameEdition19[1].toLowerCase() !== canonical19.toLowerCase()) {
+                const syncEdition19 = (s) => (typeof s === 'string' && s
+                  ? s.replace(/\b[A-Za-z]+\s+(?=Edition\b)/g, `${canonical19} `)
+                  : s);
+                let editionFired19 = false;
+                const name19 = syncEdition19(p.product_name);
+                if (name19 !== p.product_name) { p.product_name = name19; editionFired19 = true; }
+                if (typeof p.model === 'string' && p.model) {
+                  const model19 = syncEdition19(p.model);
+                  if (model19 !== p.model) { p.model = model19; editionFired19 = true; }
+                }
+                if (typeof p.suggested_title === 'string' && p.suggested_title) {
+                  const title19 = syncEdition19(p.suggested_title);
+                  if (title19 !== p.suggested_title) { p.suggested_title = title19; editionFired19 = true; }
+                }
+                if (editionFired19) appliedGuards.push('edition_consistency');
+              }
             }
           }
         }
