@@ -4,10 +4,26 @@ import 'package:provider/provider.dart';
 
 import '../providers/app_state.dart';
 import '../screens/main_scaffold.dart';
+import '../screens/premium_screen.dart';
 import '../screens/processing_screen.dart';
+
+/// The freemium gate on starting a new listing: at the monthly free
+/// cap with no verified entitlement, a new listing routes to the
+/// Premium screen instead of the capture flow. Inert in an
+/// unconfigured build (AppState.canStartNewListing is always true
+/// there). Returns true when the capture flow may proceed.
+bool _passesFreemiumGate(BuildContext context) {
+  final appState = context.read<AppState>();
+  if (appState.canStartNewListing) return true;
+  Navigator.of(context).push(
+    MaterialPageRoute(builder: (_) => const PremiumScreen()),
+  );
+  return false;
+}
 
 /// Shows the Camera / Gallery picker sheet used across the app.
 Future<void> showCaptureSheet(BuildContext context) async {
+  if (!_passesFreemiumGate(context)) return;
   final choice = await showModalBottomSheet<ImageSource>(
     context: context,
     // Shape and drag handle come from the theme's bottomSheetTheme.
@@ -44,6 +60,7 @@ Future<void> showCaptureSheet(BuildContext context) async {
 /// Pushes the Processing screen, then runs the AI pipeline.
 /// If the user cancels the image picker, the Processing screen is popped.
 Future<void> startCaptureFlow(BuildContext context, ImageSource source) async {
+  if (!_passesFreemiumGate(context)) return;
   final appState = context.read<AppState>();
   final navigator = Navigator.of(context);
   navigator.push(
