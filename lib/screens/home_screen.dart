@@ -41,6 +41,16 @@ class HomeScreen extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 100),
                 children: [
                   _SnapCtaCard(),
+                  // Freemium: the free-listings-left line renders only
+                  // when the quota is enforced in this build (and the
+                  // user is not a verified premium holder). In the
+                  // default build freeListingsRemaining is null and the
+                  // dashboard is exactly as it always was.
+                  if (appState.freeListingsRemaining != null) ...[
+                    const SizedBox(height: 12),
+                    _FreeListingsLine(
+                        remaining: appState.freeListingsRemaining!),
+                  ],
                   const SizedBox(height: 16),
                   _ValueSummaryCard(),
                   const SizedBox(height: 24),
@@ -134,6 +144,40 @@ class _SnapCtaCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Small muted line under the Snap CTA: how many free listings are
+/// left this month. Shown only in a billing-configured build (see
+/// [AppState.freeListingsRemaining]).
+class _FreeListingsLine extends StatelessWidget {
+  const _FreeListingsLine({required this.remaining});
+
+  final int remaining;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = switch (remaining) {
+      0 => 'No free listings left this month',
+      1 => '1 free listing left this month',
+      _ => '$remaining free listings left this month',
+    };
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Icon(Icons.workspace_premium_rounded,
+            size: 16, color: SnapColors.accentDark),
+        const SizedBox(width: 6),
+        Text(
+          text,
+          style: const TextStyle(
+            color: SnapColors.textMuted,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
     );
   }
 }
