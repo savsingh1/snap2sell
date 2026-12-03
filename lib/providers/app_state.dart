@@ -11,6 +11,7 @@ import '../models/item.dart';
 import '../services/ai_logger.dart';
 import '../services/ai_service.dart';
 import '../services/billing_service.dart';
+import '../services/freemium_quota.dart';
 import '../services/image_service.dart';
 import '../services/listing_service.dart';
 import '../services/real_estate/permit_adapters.dart';
@@ -36,7 +37,9 @@ class AppState extends ChangeNotifier {
     ImagePicker? imagePicker,
     ImageService? imageService,
     BillingService? billing,
+    FreemiumQuota? freemiumQuota,
   })  : _billing = billing,
+        _quota = freemiumQuota ?? FreemiumQuota(),
         _storage = storage ?? LocalStorageService(),
         _listing = listing ?? ListingService(),
         // Workstream B: the default pipeline is wrapped with the additive
@@ -62,6 +65,12 @@ class AppState extends ChangeNotifier {
   /// Store billing service, when one was injected (tests). The real one
   /// is created lazily by the [billing] getter.
   BillingService? _billing;
+
+  /// Freemium listing allowance record (finalized listings this
+  /// calendar month). Always tracked in memory; only consulted — and
+  /// only counted into — when billing is configured. See
+  /// [freemiumQuotaEnforced].
+  final FreemiumQuota _quota;
 
   List<Item> _items = [];
   Item? _currentItem;
@@ -161,6 +170,7 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     _items = await _storage.loadItems();
     await _loadPayoutPrefs();
+    await _quota.load();
     // Store billing initialises with the rest of the app. With no
     // product ids configured it settles into its not-configured state
     // without touching the store. A billing failure must never break
@@ -203,7 +213,9 @@ class AppState extends ChangeNotifier {
   // ----- store billing -----------------------------------------------------
   // Optional paid-tier plumbing. Fully inert unless product ids were
   // configured at build time (SNAP2SELL_PRODUCT_IDS) — see
-  // docs/store-billing.md. No feature is gated on billing in this build.
+  // docs/store-billing.md. The one gate built on it is the freemium
+  // listing quota below, which is itself inert in an unconfigured
+  // build and reads only the VERIFIED entitlement.
 
   /// The billing service. Created lazily so merely constructing
   /// [AppState] never touches the store layer.
@@ -217,6 +229,44 @@ class AppState extends ChangeNotifier {
   /// at least one configured product. NOT proof of payment — see
   /// [BillingService.hasVerifiedEntitlement] before gating anything.
   bool get hasPremiumEntitlement => billing.hasEntitlement;
+
+  // ----- freemium listing quota -------------------------------------------
+  // Config-gated exactly like billing (docs/store-billing.md): in the
+  // default build (no SNAP2SELL_PRODUCT_IDS) nothing here is enforced,
+  // nothing is counted, and no quota UI exists — the app behaves exactly
+  // as the free app. When billing IS configured, a free user may
+  // finalize [FreemiumQuota.freeListingsPerMonth] listing(s) per
+  // calendar month; starting a new listing at the cap routes to the
+  // Premium screen (see capture_helpers.dart) unless the user holds a
+  // VERIFIED entitlement.
+
+  /// True when the freemium quota is enforced in this build — exactly
+  /// when store products were configured at build time, mirroring
+  /// [billingConfigured].
+  bool get freemiumQuotaEnforced => billing.isConfigured;
+
+  /// Listings finalized in the current calendar month, as recorded by
+  /// the quota. Meaningful only when [freemiumQuotaEnforced].
+  int get freeListingsUsedThisMonth => _quota.usedThisMonth;
+
+  /// Free listings left this month, or null when there is nothing to
+  /// show: the quota is not enforced in this build, or the user holds a
+  /// verified entitlement (their listings are unlimited).
+  int? get freeListingsRemaining {
+    if (!freemiumQuotaEnforced || billing.hasVerifiedEntitlement) {
+      return null;
+    }
+    return _quota.remaining;
+  }
+
+  /// True when starting a NEW listing is allowed. Always true in an
+  /// unconfigured build. At the monthly cap, only a verified
+  /// entitlement lifts the gate — the client-side ownership record
+  /// ([hasPremiumEntitlement]) never does.
+  bool get canStartNewListing =>
+      !freemiumQuotaEnforced ||
+      billing.hasVerifiedEntitlement ||
+      _quota.hasFreeListingLeft;
 
   Future<void> _loadPayoutPrefs() async {
     final prefs = await SharedPreferences.getInstance();
@@ -656,6 +706,14 @@ class AppState extends ChangeNotifier {
   }
 
   /// Saves the current item into the library (insert or update).
+  ///
+  /// FREEMIUM: the FIRST save of a draft is its finalization — the
+  /// moment it lands on the dashboard — and is the one event the
+  /// monthly free-listing quota counts (see [FreemiumQuota]). Later
+  /// saves of the same draft (edits, the Price & Platforms save) are
+  /// updates and never count again. Counting happens only when the
+  /// quota is enforced; in an unconfigured build this method behaves
+  /// exactly as it always has.
   Future<void> saveCurrentItem({ListingStatus? status}) async {
     final item = _currentItem;
     if (item == null) return;
@@ -668,6 +726,7 @@ class AppState extends ChangeNotifier {
             platforms: selectedPlatforms.toList(),
           );
     final index = _items.indexWhere((e) => e.id == toSave.id);
+    final isFinalization = index < 0;
     if (index >= 0) {
       _items[index] = toSave;
     } else {
@@ -675,6 +734,9 @@ class AppState extends ChangeNotifier {
     }
     _currentItem = toSave;
     await _persist();
+    if (isFinalization && freemiumQuotaEnforced) {
+      await _quota.recordFinalization();
+    }
     notifyListeners();
   }
 
