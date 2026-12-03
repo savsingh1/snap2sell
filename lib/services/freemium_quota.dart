@@ -30,7 +30,7 @@ class FreemiumQuota {
   /// This is the single place the number lives (the freemium spec,
   /// snap2sell-freemium-spec-2026-12-03.md). Changing the free tier
   /// means changing this constant and nothing else.
-  static const int freeListingsPerMonth = 1;
+  static const int freeListingsPerMonth = 2;
 
   static const String _countKey = 'snap2sell_free_listings_count';
   static const String _monthKey = 'snap2sell_free_listings_month';
