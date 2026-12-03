@@ -105,7 +105,7 @@ setup is per-store.
 ## Freemium quota
 
 Per the freemium spec (snap2sell-freemium-spec-2026-12-03.md), a free
-user may finalize **1 listing per calendar month**; premium is
+user may finalize **2 listings per calendar month**; premium is
 unlimited. The implementation (`lib/services/freemium_quota.dart`,
 wired into `AppState`) follows this document's rules exactly:
 
