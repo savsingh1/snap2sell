@@ -1141,8 +1141,8 @@ functions.http('analyzeProduct', async (req, res) => {
         // recognized property carries the property-flow message.
         if (p.category === 'Real Estate') {
           let reFired = false;
+          const HEDGES = /\b(?:split-level|multi-(?:storey|storeys|story|stories|level|levels|floor|floors))\b/gi;
           if (typeof p.product_name === 'string' && p.product_name) {
-            const HEDGES = /\b(?:split-level|multi-(?:storey|storeys|story|stories|level|levels|floor|floors))\b/gi;
             const before = p.product_name;
             let cleaned = tidyText(before.replace(HEDGES, '').replace(/\s*\/\s*/g, ' '));
             if (cleaned.includes('/')) {
@@ -1163,6 +1163,22 @@ functions.http('analyzeProduct', async (req, res) => {
                 (p.product_family === before || p.product_family === p.product_name) &&
                 p.product_family !== 'Single-Family House') {
               p.product_family = 'Single-Family House';
+              reFired = true;
+            }
+          }
+          // Round 20: the same hedge scrub applies to the
+          // suggested title — guard 12 cleaned the NAME and the
+          // round 12-17 scrubs cleaned the description, but the
+          // title kept the layout claim (round 19 T9: "Brick
+          // Multi-Level Single-Family Home on Wooded Lot"). Same
+          // HEDGES pattern, same Real Estate condition, same
+          // tidyText finish; a title carrying no hedge is
+          // byte-identical.
+          if (typeof p.suggested_title === 'string' && p.suggested_title) {
+            const beforeTitle20 = p.suggested_title;
+            const cleanedTitle20 = tidyText(beforeTitle20.replace(HEDGES, '').replace(/\s*\/\s*/g, ' '));
+            if (cleanedTitle20 && cleanedTitle20 !== beforeTitle20) {
+              p.suggested_title = cleanedTitle20;
               reFired = true;
             }
           }
@@ -2609,6 +2625,86 @@ functions.http('analyzeProduct', async (req, res) => {
                 }
                 if (editionFired19) appliedGuards.push('edition_consistency');
               }
+            }
+          }
+        }
+        // Round 20 guard — unknown-specs dedupe: the canonical
+        // exact-model sentence and a spec-list "remain unknown"
+        // sentence say the same thing twice (round 19 T8:
+        // "Exact model specifications, processor, RAM, and
+        // storage remain unknown. The exact model cannot be
+        // determined from the photo."). When the canonical
+        // sentence is present, a sentence that ENDS in "remain(s)
+        // unknown" and names at least one specification noun
+        // (specifications, processor, RAM, storage, memory,
+        // chip) is the duplicate and comes out; the canonical
+        // sentence stays. A "remain unknown" sentence about
+        // anything else (year, mileage, history) states a
+        // different fact and is kept, as is every sentence when
+        // the canonical sentence is absent. This runs after
+        // subfamily_unknown_statement, so a canonical sentence
+        // that guard appended counts as present.
+        if (typeof p.short_description === 'string' && p.short_description) {
+          const CANONICAL20 = 'The exact model cannot be determined from the photo.';
+          if (p.short_description.includes(CANONICAL20)) {
+            const SPEC_NOUN20 = /\b(?:specifications?|processor|ram|storage|memory|chip)\b/i;
+            const sentences20 = p.short_description.split(/(?<=[.!?])\s+/);
+            const kept20 = sentences20.filter((s) => !(
+              /\bremains?\s+unknown[.!?]?$/i.test(s.trim()) && SPEC_NOUN20.test(s)));
+            if (kept20.length !== sentences20.length &&
+                kept20.some((s) => s.trim())) {
+              p.short_description = tidyText(kept20.join(' '));
+              appliedGuards.push('unknown_specs_dedupe');
+            }
+          }
+        }
+        // Round 20 guard — dangling-sentence cleanup: the model
+        // can leave a sentence ending mid-thought (round 19 T7:
+        // "Features an aluminum unibody enclosure with visible."
+        // — a "with" phrase whose noun never arrives). The round
+        // 16 fragment cleanup cannot see it: the sentence carries
+        // a finite verb ("Features"), so it reads as complete.
+        // A sentence here is dropped only when it clearly trails
+        // off:
+        //   - its last word is a function word that cannot end a
+        //     clause (with, and, or, but, the, a, an, of, to, in,
+        //     on, at, by, for, from, as, is, are, was, were); or
+        //   - it ends in "with <word>" where that word is a bare
+        //     adjective that demands the noun it modifies
+        //     (visible, shown, included, attached, present,
+        //     evident, apparent, available, noticeable) — the
+        //     "with visible" shape.
+        // Nothing is rewritten: the dangling sentence comes out
+        // whole, its neighbours stay byte-identical, and if
+        // dropping would blank the description the original is
+        // left untouched. This guard runs last in the chain so
+        // it sees the final description text.
+        if (typeof p.short_description === 'string' && p.short_description.trim()) {
+          const DANGLING_END20 = new Set(['with', 'and', 'or', 'but', 'the', 'a', 'an',
+            'of', 'to', 'in', 'on', 'at', 'by', 'for', 'from', 'as',
+            'is', 'are', 'was', 'were']);
+          const DANGLING_ADJ20 = new Set(['visible', 'shown', 'included', 'attached',
+            'present', 'evident', 'apparent', 'available', 'noticeable']);
+          const sentences20b = p.short_description.split(/(?<=[.!?])\s+/);
+          if (sentences20b.length > 1) {
+            const kept20b = sentences20b.filter((s) => {
+              const words20 = s.toLowerCase().match(/[a-z]+/g) || [];
+              if (words20.length === 0) return true;
+              // Exemption: "sold as is" is a complete marketplace
+              // clause, not a dangling fragment, despite ending
+              // in a function word.
+              if (/sold as[- ]is[.!?]?$/.test(s.trim().toLowerCase())) return true;
+              const last20 = words20[words20.length - 1];
+              if (DANGLING_END20.has(last20)) return false;
+              if (words20.length >= 2 &&
+                  words20[words20.length - 2] === 'with' &&
+                  DANGLING_ADJ20.has(last20)) return false;
+              return true;
+            });
+            if (kept20b.length !== sentences20b.length &&
+                kept20b.some((s) => s.trim())) {
+              p.short_description = tidyText(kept20b.join(' '));
+              appliedGuards.push('dangling_sentence_cleanup');
             }
           }
         }
