@@ -1,10 +1,12 @@
 # Store Billing (Google Play now, Apple later)
 
 Snap2Sell has store-billing **plumbing** built in, but it is **switched
-off**. No paid tier exists yet: no prices, no product shape, and no
-feature gates have been decided, and nothing in the app is locked
-behind a purchase. This document is the owner's checklist for turning
-it on later, plus a record of the decisions that are still open.
+off**. No paid tier exists yet: no prices and no product shape have
+been decided. One gate is built on the plumbing — the freemium
+listing quota (see "Freemium quota" below) — and it is exactly as
+inert as the rest of billing until products are configured. This
+document is the owner's checklist for turning it on later, plus a
+record of the decisions that are still open.
 
 ## How it works today
 
@@ -90,15 +92,47 @@ setup is per-store.
    owner must choose them.
 2. **Product shape.** Subscription, one-time, or both? Consumables at
    all? This decides which product kinds get created and configured.
-3. **What the paid tier unlocks.** No feature is gated today. The
-   owner must decide what (if anything) a purchase unlocks before any
-   gate is written — and any gate must use
-   `BillingService.hasVerifiedEntitlement`, never the client-side
+3. **What the paid tier unlocks.** Decided in part: starting a new
+   listing beyond the free monthly allowance (the freemium quota
+   below) routes to the premium screen. Any further gate must also
+   use `BillingService.hasVerifiedEntitlement`, never the client-side
    ownership record (see below).
 4. **Verification backend.** Whether/when to build the receipt
    verification endpoint described below. A real paid tier should not
    ship without it.
 5. **Apple timing.** When to mirror the products in App Store Connect.
+
+## Freemium quota
+
+Per the freemium spec (snap2sell-freemium-spec-2026-12-03.md), a free
+user may finalize **1 listing per calendar month**; premium is
+unlimited. The implementation (`lib/services/freemium_quota.dart`,
+wired into `AppState`) follows this document's rules exactly:
+
+- **Config-gated like billing.** The quota is enforced only when
+  product ids are configured (the same condition that makes the
+  Profile Premium tile appear). In the default build nothing is
+  counted, nothing is gated, and no quota UI renders.
+- **Counting event.** A listing counts at finalization — the first
+  save that lands the draft on the dashboard
+  (`AppState.saveCurrentItem`). Analyses and later edits never count;
+  deleting a draft does not refund the allowance.
+- **Persistence.** The count is stored on device with its year-month
+  (SharedPreferences); a stored count from an earlier month reads as
+  zero, so the allowance resets on the first of the month. The record
+  is per install — a reinstall resets it (accepted limitation, no
+  account system yet).
+- **The gate.** At the cap, starting a new listing routes to the
+  premium screen instead of the capture flow. Existing drafts stay
+  fully viewable, editable, and deletable; no other feature is gated.
+  The gate lifts only on `hasVerifiedEntitlement` — with the shipped
+  placeholder verifier that stays false, so a configured build must
+  not be treated as a live paid tier until the verification backend
+  exists (owner decision 4 above).
+- **The number.** The allowance lives in one constant,
+  `FreemiumQuota.freeListingsPerMonth`. No price, product id, or tier
+  name is hardcoded anywhere; the premium screen's prices still come
+  from the store.
 
 ## Receipt verification — the seam, and its current honest state
 
