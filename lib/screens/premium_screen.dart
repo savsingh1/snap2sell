@@ -13,9 +13,10 @@ import '../services/billing_service.dart';
 /// that leads here renders only then — see [AppState.billingConfigured]
 /// and docs/store-billing.md). Everything on it comes from the store:
 /// product titles, descriptions, and prices are whatever the store
-/// returns for the configured ids. The app invents no prices, no tier
-/// names, and no feature gates — nothing in the app is locked behind
-/// this screen.
+/// returns for the configured ids. The app invents no prices and no
+/// tier names. The one route that leads here besides the Profile tile
+/// is the freemium quota gate: starting a new listing past the free
+/// monthly allowance lands here instead of the capture flow.
 class PremiumScreen extends StatelessWidget {
   const PremiumScreen({super.key});
 
