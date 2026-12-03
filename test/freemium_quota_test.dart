@@ -155,6 +155,13 @@ Future<void> _finalizeOne(AppState state) async {
   await state.saveCurrentItem();
 }
 
+/// Finalizes a full month's free allowance (the at-cap setup).
+Future<void> _finalizeAllowance(AppState state) async {
+  for (var i = 0; i < FreemiumQuota.freeListingsPerMonth; i++) {
+    await _finalizeOne(state);
+  }
+}
+
 /// Loads the real Roboto / Material Icons fonts (same approach as the
 /// golden harness): the default test font is far bulkier, which makes
 /// fixed-height screens like Processing overflow in widget tests.
@@ -200,7 +207,7 @@ void main() {
 
   group('FreemiumQuota alone', () {
     test('the allowance constant is the single source of the number', () {
-      expect(FreemiumQuota.freeListingsPerMonth, 1);
+      expect(FreemiumQuota.freeListingsPerMonth, 2);
     });
 
     test('a fresh record has the full allowance available', () async {
@@ -217,6 +224,10 @@ void main() {
       await quota.load();
       await quota.recordFinalization();
       expect(quota.usedThisMonth, 1);
+      expect(quota.remaining, 1);
+      expect(quota.hasFreeListingLeft, isTrue);
+      await quota.recordFinalization();
+      expect(quota.usedThisMonth, 2);
       expect(quota.remaining, 0);
       expect(quota.hasFreeListingLeft, isFalse);
     });
@@ -225,6 +236,7 @@ void main() {
         () async {
       final november = FreemiumQuota(now: () => DateTime(2026, 11, 20));
       await november.load();
+      await november.recordFinalization();
       await november.recordFinalization();
       expect(november.hasFreeListingLeft, isFalse);
 
@@ -253,7 +265,7 @@ void main() {
           FreemiumQuota(now: () => DateTime(2026, 12, 25));
       await decemberAgain.load();
       expect(decemberAgain.usedThisMonth, 1);
-      expect(decemberAgain.hasFreeListingLeft, isFalse);
+      expect(decemberAgain.hasFreeListingLeft, isTrue);
     });
   });
 
@@ -261,6 +273,7 @@ void main() {
     test('gate never fires, even with the allowance fully used', () async {
       final quota = FreemiumQuota(now: () => DateTime(2026, 12, 3));
       await quota.load();
+      await quota.recordFinalization();
       await quota.recordFinalization();
       expect(quota.hasFreeListingLeft, isFalse);
 
@@ -296,18 +309,18 @@ void main() {
         now: () => DateTime(2026, 12, 3),
       );
       expect(state.freemiumQuotaEnforced, isTrue);
-      expect(state.freeListingsRemaining, 1);
+      expect(state.freeListingsRemaining, 2);
       expect(state.canStartNewListing, isTrue);
 
       // Analysis alone is not a listing: no count yet.
       await state.analyzePhotoBytes(makeTestJpeg(), savedPath: '/tmp/q.jpg');
       expect(state.freeListingsUsedThisMonth, 0);
-      expect(state.freeListingsRemaining, 1);
+      expect(state.freeListingsRemaining, 2);
 
       // Finalization (first save to the dashboard) counts, once.
       await state.saveCurrentItem();
       expect(state.freeListingsUsedThisMonth, 1);
-      expect(state.freeListingsRemaining, 0);
+      expect(state.freeListingsRemaining, 1);
 
       // Later saves of the same draft (the Price & Platforms save) are
       // updates — they never count again.
@@ -323,18 +336,18 @@ void main() {
         billing: _configuredBilling(_FakeBillingGateway()),
         now: () => DateTime(2026, 12, 3),
       );
-      await _finalizeOne(state);
+      await _finalizeAllowance(state);
       expect(state.canStartNewListing, isFalse);
       expect(state.freeListingsRemaining, 0);
 
-      // The free draft still opens, edits, and saves.
-      final draft = state.items.single;
+      // The free drafts still open, edit, and save.
+      final draft = state.items.first;
       state.openItem(draft);
       expect(state.currentItem?.id, draft.id);
       state.updateCurrentItem(title: 'Edited chair');
       await state.saveCurrentItem();
-      expect(state.items.single.title, 'Edited chair');
-      expect(state.freeListingsUsedThisMonth, 1);
+      expect(state.items.first.title, 'Edited chair');
+      expect(state.freeListingsUsedThisMonth, 2);
     });
 
     testWidgets('starting a new listing routes to the Premium screen',
@@ -343,7 +356,7 @@ void main() {
         billing: _configuredBilling(_FakeBillingGateway()),
         now: () => DateTime(2026, 12, 3),
       );
-      await tester.runAsync(() => _finalizeOne(state));
+      await tester.runAsync(() => _finalizeAllowance(state));
 
       await tester.pumpWidget(
         ChangeNotifierProvider<AppState>.value(
@@ -376,7 +389,7 @@ void main() {
         billing: _configuredBilling(_FakeBillingGateway()),
         now: () => DateTime(2026, 12, 3),
       );
-      await tester.runAsync(() => _finalizeOne(state));
+      await tester.runAsync(() => _finalizeAllowance(state));
 
       await tester.pumpWidget(
         ChangeNotifierProvider<AppState>.value(
@@ -412,7 +425,7 @@ void main() {
         billing: _configuredBilling(gateway, verifier: _VerifyingVerifier()),
         now: () => DateTime(2026, 12, 3),
       );
-      await _finalizeOne(state);
+      await _finalizeAllowance(state);
       expect(state.canStartNewListing, isFalse);
 
       gateway.emit(const [
@@ -438,7 +451,7 @@ void main() {
         billing: _configuredBilling(gateway),
         now: () => DateTime(2026, 12, 3),
       );
-      await _finalizeOne(state);
+      await _finalizeAllowance(state);
 
       gateway.emit(const [
         StorePurchase(
@@ -523,12 +536,12 @@ void main() {
         billing: _configuredBilling(_FakeBillingGateway()),
         now: () => DateTime(2026, 12, 3),
       );
-      await _finalizeOne(state);
+      await _finalizeAllowance(state);
       expect(state.canStartNewListing, isFalse);
 
-      await state.deleteItem(state.items.single.id);
-      expect(state.items, isEmpty);
-      expect(state.freeListingsUsedThisMonth, 1);
+      await state.deleteItem(state.items.first.id);
+      expect(state.items, hasLength(1));
+      expect(state.freeListingsUsedThisMonth, 2);
       expect(state.freeListingsRemaining, 0);
       expect(state.canStartNewListing, isFalse);
     });
@@ -554,8 +567,8 @@ void main() {
       );
       expect(second.items, hasLength(1));
       expect(second.freeListingsUsedThisMonth, 1);
-      expect(second.freeListingsRemaining, 0);
-      expect(second.canStartNewListing, isFalse);
+      expect(second.freeListingsRemaining, 1);
+      expect(second.canStartNewListing, isTrue);
     });
 
     test('a restart in a new month restores the allowance', () async {
@@ -565,7 +578,7 @@ void main() {
         storage: storage,
         now: () => DateTime(2026, 11, 20),
       );
-      await _finalizeOne(november);
+      await _finalizeAllowance(november);
       expect(november.canStartNewListing, isFalse);
 
       final december = await _state(
@@ -574,13 +587,13 @@ void main() {
         now: () => DateTime(2026, 12, 1),
       );
       expect(december.freeListingsUsedThisMonth, 0);
-      expect(december.freeListingsRemaining, 1);
+      expect(december.freeListingsRemaining, 2);
       expect(december.canStartNewListing, isTrue);
 
       // And December's own finalization counts against December.
       await _finalizeOne(december);
       expect(december.freeListingsUsedThisMonth, 1);
-      expect(december.canStartNewListing, isFalse);
+      expect(december.canStartNewListing, isTrue);
     });
   });
 
@@ -605,7 +618,7 @@ void main() {
         now: () => DateTime(2026, 12, 3),
       );
       await pumpHome(tester, state);
-      expect(find.text('1 free listing left this month'), findsOneWidget);
+      expect(find.text('2 free listings left this month'), findsOneWidget);
     });
 
     testWidgets('configured and at the cap: the line says none left',
@@ -614,7 +627,7 @@ void main() {
         billing: _configuredBilling(_FakeBillingGateway()),
         now: () => DateTime(2026, 12, 3),
       );
-      await tester.runAsync(() => _finalizeOne(state));
+      await tester.runAsync(() => _finalizeAllowance(state));
       await pumpHome(tester, state);
       expect(find.text('No free listings left this month'), findsOneWidget);
     });
