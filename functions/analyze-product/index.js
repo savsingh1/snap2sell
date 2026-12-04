@@ -256,6 +256,18 @@ MULTI-PHOTO MODE: you were given {N} photos. They are supposed to show the SAME 
 - All honesty rules above still apply to every photo.`;
 
 // ---------------------------------------------------------------------------
+// Round 22 — placard-text extraction prompt. Used ONLY by the
+// dedicated extraction pass in the handler (retail-display
+// results): a separate, focused call that transcribes sign and
+// placard text verbatim so edition_consistency always has the
+// placard evidence available, instead of depending on the main
+// analysis happening to transcribe the placard into its
+// description. Additive only — the main analysis prompt above
+// is unchanged.
+// ---------------------------------------------------------------------------
+const PLACARD_TEXT_PROMPT22 = `Look at the photo or photos. Transcribe ALL legible text that appears on signs, placards, display cards, price tags, shelf labels, or packaging visible in the photo, exactly as written, in whatever language it appears. Do not translate, summarize, or interpret the text, and do not include text from the product itself (logos, buttons, or controls). Reply with ONLY this JSON object: {"placard_text": "<the transcribed text>"}. If no sign, placard, display card, price tag, shelf label, or packaging text is legible, reply {"placard_text": ""}. Never invent text that is not written in the photo.`;
+
+// ---------------------------------------------------------------------------
 // REAL ESTATE MODE — UNDEPLOYED / PLACEHOLDER (Workstream B).
 //
 // This prompt + the `mode: 'real_estate'` request branch below exist ONLY in
@@ -2578,6 +2590,41 @@ functions.http('analyzeProduct', async (req, res) => {
             }
           }
         }
+        // Round 22 — placard-text extraction pass: the edition
+        // guard below can only act on edition evidence the main
+        // analysis happened to transcribe into its description.
+        // Across rounds 18/20/21 that dependency was the root
+        // cause of the recurring T3 failure — when the
+        // description transcribed nothing (round 21 canonical),
+        // the guard's only safe move was to strip the edition
+        // the placard actually supported. So for a recognized
+        // result carrying the retail-display signal
+        // (display_unit_warning, whether the model emitted it or
+        // the display_unit_flag guard synthesized it), ONE extra
+        // focused call transcribes the placard text verbatim and
+        // the guard consumes it as a second evidence source.
+        // This block sits inside the recognized branch of the
+        // product flow, so refusals and real-estate mode never
+        // reach it, and the added latency is confined to
+        // display-unit requests. The pass is failure-safe: any
+        // error, timeout or malformed reply leaves placardText22
+        // empty and the pipeline behaves exactly as round 21
+        // built it. Only metadata is logged (evidence found and
+        // its length), never the text itself — the same practice
+        // as descriptions, which are never logged either.
+        let placardText22 = '';
+        if (typeof p.display_unit_warning === 'string' && p.display_unit_warning.trim()) {
+          try {
+            const placard22 = await callGemini(apiKey, result.model, jpegBase64List, PLACARD_TEXT_PROMPT22, startedAt, overrideThinking);
+            const rawPlacard22 = placard22?.parsed?.placard_text;
+            if (typeof rawPlacard22 === 'string') {
+              placardText22 = rawPlacard22.trim().slice(0, 4000);
+            }
+          } catch (e) {
+            console.log(JSON.stringify({ evt: 'placard_extract_failed', message: String(e && e.message || e).slice(0, 160) }));
+          }
+          console.log(JSON.stringify({ evt: 'placard_extract', found: placardText22.length > 0, length: placardText22.length }));
+        }
         // Round 19 guard — edition consistency: the structured
         // name can contradict the model's own description (round
         // 18 T3: product_name and model read "Huawei FreeBuds 5
@@ -2623,14 +2670,37 @@ functions.http('analyzeProduct', async (req, res) => {
         if (typeof p.product_name === 'string' && p.product_name &&
             typeof p.short_description === 'string' && p.short_description) {
           const nameEdition21 = p.product_name.match(/\b([A-Za-z]+)\s+Edition\b/);
-          if (nameEdition21) {
-            const descEditions21 = [...p.short_description.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
-            let canonical21 = '';
-            if (descEditions21.length > 0) {
-              canonical21 = descEditions21[0][1].split('/')[0];
-            } else if (p.short_description.includes('至臻版')) {
-              canonical21 = 'Supreme';
+          // Round 22 evidence merge: the description remains
+          // the authority — descCanonical21 is computed exactly
+          // as round 21 computed its canonical edition. The
+          // placard transcription is the second source and
+          // yields placardCanonical22 by the same two rules
+          // (first English edition phrase, else 至臻版 ->
+          // "Supreme"). Where the name carries an edition word
+          // the effective canonical is descCanonical21 ||
+          // placardCanonical22: the placard can only add
+          // evidence where the description is silent, and can
+          // never override a description phrase that
+          // disagrees — the description wins, the existing
+          // authority order.
+          const descEditions21 = [...p.short_description.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
+          let descCanonical21 = '';
+          if (descEditions21.length > 0) {
+            descCanonical21 = descEditions21[0][1].split('/')[0];
+          } else if (p.short_description.includes('至臻版')) {
+            descCanonical21 = 'Supreme';
+          }
+          let placardCanonical22 = '';
+          if (placardText22) {
+            const placardEditions22 = [...placardText22.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
+            if (placardEditions22.length > 0) {
+              placardCanonical22 = placardEditions22[0][1].split('/')[0];
+            } else if (placardText22.includes('至臻版')) {
+              placardCanonical22 = 'Supreme';
             }
+          }
+          if (nameEdition21) {
+            let canonical21 = descCanonical21 || placardCanonical22;
             let editionFired21 = false;
             if (canonical21) {
               if (nameEdition21[1].toLowerCase() !== canonical21.toLowerCase()) {
@@ -2668,6 +2738,44 @@ functions.http('analyzeProduct', async (req, res) => {
               }
             }
             if (editionFired21) appliedGuards.push('edition_consistency');
+          } else if (placardCanonical22 && !descCanonical21) {
+            // Round 22 — placard-supported edition restore:
+            // the name carries no edition word and the
+            // description offers no edition evidence, but the
+            // placard itself names the edition (the round 21
+            // canonical T3 shape: the unsupported claim was
+            // stripped, leaving a bare name, while the
+            // placard's own text — 至臻版, "Supreme Edition" —
+            // was never wrong). The placard-supported edition
+            // phrase is restored onto product_name, model and
+            // suggested_title in the same shape guard 6's
+            // promotion uses. This branch is placard-driven
+            // only: with no placard evidence it cannot fire,
+            // so the round 21 strip fallback and every
+            // description-driven behaviour above are
+            // byte-identical when the extraction pass finds
+            // nothing. Idempotent — once restored, the name
+            // carries the edition word and agrees with the
+            // placard canonical, so a second run syncs to a
+            // no-op.
+            const editionPhrase22 = `${placardCanonical22} Edition`;
+            const nameBase22 = p.product_name;
+            const modelBase22 = (typeof p.model === 'string' && p.model) ? p.model : '';
+            p.product_name = `${nameBase22} ${editionPhrase22}`;
+            if (modelBase22 && !modelBase22.includes(editionPhrase22)) {
+              p.model = `${modelBase22} ${editionPhrase22}`;
+            }
+            if (typeof p.suggested_title === 'string' && p.suggested_title &&
+                !p.suggested_title.includes(editionPhrase22)) {
+              if (p.suggested_title.includes(nameBase22)) {
+                p.suggested_title = p.suggested_title.replace(nameBase22, `${nameBase22} ${editionPhrase22}`);
+              } else if (modelBase22 && p.suggested_title.includes(modelBase22)) {
+                p.suggested_title = p.suggested_title.replace(modelBase22, `${modelBase22} ${editionPhrase22}`);
+              } else {
+                p.suggested_title = `${p.suggested_title} ${editionPhrase22}`;
+              }
+            }
+            appliedGuards.push('edition_consistency');
           }
         }
         // Round 20 guard — unknown-specs dedupe: the canonical
