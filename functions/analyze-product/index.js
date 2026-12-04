@@ -2895,6 +2895,26 @@ functions.http('analyzeProduct', async (req, res) => {
                 dedupeFired21 = true;
                 continue;
               }
+              // Round 30 widening (dedupe v4): the same
+              // duplicate phrased as "are unknown as ..."
+              // (round 29 T8: "Exact model, processor, and
+              // internal specifications are unknown as no
+              // display screen or identification label is
+              // visible." printed directly before the
+              // canonical sentence — Claude docked the
+              // repeated uncertainty a third round running).
+              // A sentence carrying that phrase and naming a
+              // specification noun is the same duplicate and
+              // comes out whole; the canonical sentence stays.
+              // This block only runs when the canonical
+              // sentence is present, so a description whose
+              // only unknown-specs sentence is this one keeps
+              // it.
+              if (/\bare\s+unknown\s+as\b/i.test(t) &&
+                  SPEC_NOUN21.test(t)) {
+                dedupeFired21 = true;
+                continue;
+              }
               kept21.push(s);
             }
             if (dedupeFired21 && kept21.some((s) => s.trim())) {
@@ -3411,6 +3431,37 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('packaging_accessory_drop');
           }
         }
+        // Guard — power cord accessory drop (round 30): a
+        // bare attached or integral power cord entry is part
+        // of the unit itself, not an accessory included with
+        // it (round 29 T2 shipped included_accessories
+        // ['Attached power cord', 'Top warming shelf'] and
+        // Claude docked the cord: "it is part of the unit").
+        // An entry whose whole normalized text (lowercased,
+        // punctuation stripped, space-collapsed) is "power
+        // cord" or "power cable", optionally led by
+        // "attached" or "integral" or trailed by "attached",
+        // comes out. Compound entries naming anything more
+        // ("Power cord and manual", "Attached power cord
+        // storage compartment") and different items
+        // ("Charging cable", "USB charging cable", "Power
+        // adapter") are real contents statements and stay —
+        // the same deliberate boundary as the round 29
+        // packaging drop. This chain is the recognized
+        // branch, so refusals never reach it.
+        if (Array.isArray(p.included_accessories)) {
+          const CORD_ONLY30 = /^(?:(?:attached|integral)\s+)?power\s+(?:cord|cable)$|^power\s+(?:cord|cable)\s+attached$/;
+          const keptAcc30 = p.included_accessories.filter((e) => {
+            if (typeof e !== 'string') return true;
+            const norm30 = e.toLowerCase().replace(/[^a-z0-9\s]/g, ' ')
+              .replace(/\s+/g, ' ').trim();
+            return !CORD_ONLY30.test(norm30);
+          });
+          if (keptAcc30.length !== p.included_accessories.length) {
+            p.included_accessories = keptAcc30;
+            appliedGuards.push('power_cord_accessory_drop');
+          }
+        }
         // Guard — countertop filler scrub: "countertop" in
         // a bullet blender description is filler that
         // asserts a placement the listing does not need
@@ -3796,8 +3847,32 @@ functions.http('analyzeProduct', async (req, res) => {
             }
           }
           const ABSENCE29 = /no (?:visible|apparent|discernible)|not visible|none visible|no branding|no badges?|no markings?|no logos?|no labels?/i;
+          // Round 30 widening (fallback v4): the round 29
+          // ABSENCE29 phrases require "no" directly before
+          // the branding noun, so the round 29 live fridge
+          // sentence "No brand logo or model details are
+          // visible in the photo." — the same absence-only
+          // shape with words in between — evaded it and the
+          // listing again shipped no product fact (Claude
+          // round 29: T4 6.0, "the v3 fallback should have
+          // caught it, but this wording slipped past it").
+          // A sentence ALSO counts as an absence statement
+          // when it carries all three of: a negation word, a
+          // branding noun and a visibility word, in any
+          // order. The colour-token and name-word fact
+          // checks below apply to the widened branch exactly
+          // as to the round 29 phrases, so a factual
+          // sentence never qualifies: "No visible damage."
+          // carries no branding noun, and a sentence naming
+          // the colour or a product-name word is blocked by
+          // the checks.
+          const ABSENCE_NEG30 = /\b(?:no|not|none|never)\b/i;
+          const ABSENCE_NOUN30 = /\b(?:logos?|badges?|markings?|labels?|branding|nameplate|details)\b/i;
+          const ABSENCE_VIS30 = /\b(?:visible|shown|legible|appears?|seen|present)\b/i;
           const isAbsence29 = (s29) => {
-            if (!ABSENCE29.test(s29)) return false;
+            if (!ABSENCE29.test(s29) &&
+                !(ABSENCE_NEG30.test(s29) && ABSENCE_NOUN30.test(s29) &&
+                  ABSENCE_VIS30.test(s29))) return false;
             for (const tok29 of colourTokens29) {
               if (phraseIn29(s29, tok29)) return false;
             }
