@@ -2879,6 +2879,22 @@ functions.http('analyzeProduct', async (req, res) => {
                 dedupeFired21 = true;
                 continue;
               }
+              // Round 28 widening (dedupe v3): the same
+              // duplicate phrased as "are unknown and require
+              // verification" (round 27 T7: "Exact year,
+              // processor, RAM, and storage specifications
+              // are unknown and require verification from
+              // system settings." printed directly before the
+              // canonical sentence — Claude docked the overlap
+              // a second round running). A sentence carrying
+              // that phrase and naming a specification noun
+              // is the same duplicate and comes out whole;
+              // the canonical sentence stays.
+              if (/\bare\s+unknown\s+and\s+require\s+verification\b/i.test(t) &&
+                  SPEC_NOUN21.test(t)) {
+                dedupeFired21 = true;
+                continue;
+              }
               kept21.push(s);
             }
             if (dedupeFired21 && kept21.some((s) => s.trim())) {
@@ -3509,12 +3525,51 @@ functions.http('analyzeProduct', async (req, res) => {
               verbFired26 = true;
               return 'Take ' + entry26.slice('Provide '.length);
             }
+            // Round 28 widening: the same wrong verb in its
+            // polite form — an entry opening "Please provide "
+            // (round 27 T8: "Please provide photos of only the
+            // single item being sold..." — the leading-Provide
+            // rule above cannot see past the polite opening,
+            // and Claude docked it). The opening becomes
+            // "Please take " and the remainder stands
+            // byte-identical. Only recommended_photos entries
+            // are rewritten here; requested_information asks
+            // ("Please provide the property address.") live
+            // in a different field and are never touched.
+            if (typeof entry26 === 'string' &&
+                /^please provide /i.test(entry26) && /photo/i.test(entry26)) {
+              verbFired26 = true;
+              return entry26.replace(/^please provide /i, 'Please take ');
+            }
             return entry26;
           });
           if (verbFired26) {
             p.recommended_photos = verbRewritten26;
             appliedGuards.push('photo_ask_verb');
           }
+        }
+        // Round 28 guard — property photo coverage: the
+        // round 25 property photo ask rewrites the model's
+        // interior ask into an interior-plus-exterior one,
+        // but only when the model used the "Provide ..."
+        // phrasing; when the model already writes "Take ..."
+        // its ask can stay interior-only (round 27 T9: the
+        // single ask was "Take photos of the interior
+        // rooms." and no exterior views were ever requested
+        // — Claude docked the missing coverage). On a Real
+        // Estate result whose photo asks never mention the
+        // exterior (front, sides, rear or exterior), the
+        // exterior ask is appended word for word. A result
+        // whose asks already cover the exterior stands
+        // untouched. This runs after property_photo_ask and
+        // photo_ask_verb, so it sees the final ask text.
+        if (p.category === 'Real Estate' &&
+            Array.isArray(p.recommended_photos) &&
+            !p.recommended_photos.some((e) => typeof e === 'string' &&
+              /\b(?:front|sides|rear|exterior)\b/i.test(e))) {
+          p.recommended_photos = [...p.recommended_photos,
+            'Take photos of the front, sides and rear of the property.'];
+          appliedGuards.push('property_photo_coverage');
         }
         // Guard — description sentence case: a cleanup guard
         // can leave a sentence starting lowercase (round 22
@@ -3596,7 +3651,9 @@ functions.http('analyzeProduct', async (req, res) => {
         // its sentence, so a listing never ships with no
         // description text at all. A real description, and a
         // low-res result whose text is not an instruction,
-        // stand byte-identical.
+        // stand byte-identical. (Round 28 extends the trigger
+        // to caveat-only descriptions; see the extension
+        // comment inside the block.)
         {
           const descNow26 = typeof p.short_description === 'string'
             ? p.short_description : '';
@@ -3606,9 +3663,47 @@ functions.http('analyzeProduct', async (req, res) => {
             /photo is required/i.test(descNow26) ||
             descNow26.startsWith('A full model') ||
             /^(a|the) .*(photo|picture) is needed/i.test(descNow26);
+          // Round 28 extension — a description can survive
+          // every scrub and still carry no product fact: the
+          // model's whole text is an assessment caveat
+          // (round 27 T4: "Mechanical and cooling
+          // functionality have not been assessed from this
+          // exterior view." — a caveat, not a description;
+          // Claude prescribed a factual sentence plus the
+          // caveat). A sentence counts as a caveat only when
+          // its entire content is the functionality/
+          // assessment family: a functionality noun, a
+          // negation and an assessment verb, with nothing
+          // left over once the caveat machinery and its
+          // connective filler are removed — or when it is
+          // the canonical exact-model sentence alone. When
+          // EVERY sentence of the description is a caveat,
+          // the description is treated as empty for the
+          // fallback below and the original caveat sentences
+          // are appended after the built fallback, so the
+          // honesty is kept and the listing gains a factual
+          // sentence. A description carrying at least one
+          // factual sentence stands untouched. The change
+          // registers under the existing description_fallback
+          // guard name — it is the same guard, extended.
+          const caveatSentences28 = descNow26.split(/(?<=[.!?])\s+/)
+            .map((s) => s.trim()).filter(Boolean);
+          const isCaveat28 = (s28) => {
+            const t28 = s28.replace(/[.!?]+$/, '');
+            if (t28 === 'The exact model cannot be determined from the photo') return true;
+            if (!/\b(?:functionality|functional|operation|operational|cooling|function)\b/i.test(t28)) return false;
+            if (!/\bnot\b/i.test(t28)) return false;
+            if (!/\b(?:assessed|verified|tested)\b/i.test(t28)) return false;
+            const residue28 = t28.replace(
+              /\b(?:mechanical|cooling|electrical|operational|functionality|functional|function|status|operation|condition|and|have|has|not|been|assessed|verified|tested|from|this|exterior|view|photo|the|a|an|of|in|on|by|is|was|were|are)\b/gi, ' ')
+              .replace(/[^A-Za-z]+/g, ' ').trim();
+            return residue28 === '';
+          };
+          const caveatOnly28 = caveatSentences28.length > 0 &&
+            caveatSentences28.every(isCaveat28);
           if (typeof p.product_name === 'string' && p.product_name &&
               ((lowRes26 && (!descNow26.trim() || instruction26)) ||
-               !descNow26.trim())) {
+               !descNow26.trim() || caveatOnly28)) {
             let fallback26;
             if (lowRes26) {
               const lowerName26 = p.product_name.toLowerCase();
@@ -3624,6 +3719,16 @@ functions.http('analyzeProduct', async (req, res) => {
               fallback26 = `${lead26}. No brand or model markings are legible in the photo.`;
             } else {
               fallback26 = `${p.product_name}.`;
+            }
+            // Round 28: on the caveat-only path the original
+            // caveat sentences ride after the built fallback
+            // (never duplicated inside it), so the shipped
+            // text is the factual sentence plus the caveat.
+            if (caveatOnly28 && descNow26.trim()) {
+              const caveatText28 = caveatSentences28.join(' ');
+              if (!fallback26.includes(caveatText28)) {
+                fallback26 = `${fallback26} ${caveatText28}`;
+              }
             }
             if (fallback26 !== descNow26) {
               p.short_description = fallback26;
@@ -3765,6 +3870,38 @@ functions.http('analyzeProduct', async (req, res) => {
               applied: applied26,
             };
             if (applied26) appliedGuards.push('edition_final_check');
+          }
+        }
+        // Round 28 guard — edition name format: the edition
+        // check above syncs the edition WORD across name,
+        // model and title, but not its FORMAT: the model can
+        // carry the edition parenthetically in the name
+        // while the model field carries it plain (round 27
+        // T3: name "HUAWEI FreeBuds 5 (Supreme Edition)",
+        // model "FreeBuds 5 Supreme Edition" — Claude docked
+        // the inconsistency). When the name carries a
+        // parenthetical " (X Edition)" and the model field
+        // ends with the same "X Edition" in plain form, the
+        // name's parenthetical is rewritten to the plain
+        // form so the two agree. Nothing else is touched:
+        // not the brand casing, not the model, not the
+        // title, and a parenthetical that is not an edition
+        // phrase ("(Mk4)") never matches. This runs
+        // immediately after edition_final_check so it sees
+        // the final name and model values.
+        if (typeof p.product_name === 'string' && p.product_name &&
+            typeof p.model === 'string' && p.model) {
+          const paren28 = p.product_name.match(/\(([A-Za-z]+) Edition\)/);
+          if (paren28) {
+            const edition28 = `${paren28[1]} Edition`;
+            if (p.model.trim().endsWith(edition28)) {
+              const name28 = p.product_name.replace(
+                ` (${edition28})`, ` ${edition28}`);
+              if (name28 !== p.product_name) {
+                p.product_name = name28;
+                appliedGuards.push('edition_name_format');
+              }
+            }
           }
         }
       }
