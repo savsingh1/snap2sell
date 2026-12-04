@@ -51,6 +51,16 @@ class _SellHubScreenState extends State<SellHubScreen> {
   Future<void> _runMarketplaceHandoff(AppState appState) async {
     final item = appState.currentItem;
     if (item == null || _handoffRunning) return;
+    // Guidance first, every time: the Marketplace form opens empty
+    // (Facebook gives apps no way to fill it), so the seller needs to
+    // know up front that the listing text is on their clipboard waiting
+    // to be pasted. Only the sheet's "Open Marketplace" button runs the
+    // handoff itself; dismissing the sheet cancels it.
+    final proceed = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (sheetContext) => _MarketplaceGuidanceSheet(item: item),
+    );
+    if (!mounted || proceed != true) return;
     setState(() => _handoffRunning = true);
     final opened = await _handoff.execute(
       item,
@@ -156,6 +166,134 @@ class _SellHubScreenState extends State<SellHubScreen> {
   }
 }
 
+/// Pre-handoff guidance for the Facebook Marketplace route, shown
+/// every time before the handoff runs. The Marketplace create form
+/// opens empty — Meta gives apps no way to fill it — so this sheet
+/// names the listing being posted and tells the seller, in plain
+/// steps, that the full listing text will be on their clipboard to
+/// paste into the form. Tapping "Open Marketplace" is what actually
+/// performs the handoff (copy → share photos → open the form).
+class _MarketplaceGuidanceSheet extends StatelessWidget {
+  const _MarketplaceGuidanceSheet({required this.item});
+
+  final Item item;
+
+  static const List<String> _steps = [
+    'Your full listing text is copied.',
+    'When the form opens, tap the title field, long-press, and tap '
+        'Paste. Do the same for price and description if they are empty.',
+    'Add your photo with the share button if it is not already there.',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: SnapColors.primaryLight,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.storefront_rounded,
+                        color: SnapColors.primary, size: 24),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Posting to Facebook Marketplace',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'You are posting: ${item.title}',
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Facebook opens its form empty and does not let apps fill '
+                'it in, so here is how the finish works:',
+                style: TextStyle(color: SnapColors.textMuted, fontSize: 13.5),
+              ),
+              const SizedBox(height: 14),
+              for (var i = 0; i < _steps.length; i++) ...[
+                _GuidanceStep(number: i + 1, text: _steps[i]),
+                if (i < _steps.length - 1) const SizedBox(height: 12),
+              ],
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                  label: const Text('Open Marketplace'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GuidanceStep extends StatelessWidget {
+  const _GuidanceStep({required this.number, required this.text});
+
+  final int number;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 26,
+          height: 26,
+          alignment: Alignment.center,
+          decoration: const BoxDecoration(
+            color: SnapColors.primary,
+            shape: BoxShape.circle,
+          ),
+          child: Text(
+            '$number',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(text, style: const TextStyle(fontSize: 14)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _FacebookConnectionCard extends StatelessWidget {
   const _FacebookConnectionCard({
     required this.state,
@@ -199,13 +337,11 @@ class _FacebookConnectionCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                const Icon(Icons.facebook,
-                    color: SnapColors.primary, size: 26),
+                const Icon(Icons.facebook, color: SnapColors.primary, size: 26),
                 const SizedBox(width: 10),
                 const Text(
                   'Facebook account',
-                  style:
-                      TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
                 ),
                 const Spacer(),
                 Text(
@@ -221,8 +357,8 @@ class _FacebookConnectionCard extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               detail,
-              style: const TextStyle(
-                  color: SnapColors.textMuted, fontSize: 13.5),
+              style:
+                  const TextStyle(color: SnapColors.textMuted, fontSize: 13.5),
             ),
             if (state != FacebookConnectionState.connected) ...[
               const SizedBox(height: 12),
@@ -280,8 +416,8 @@ class _DestinationCard extends StatelessWidget {
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 3),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
                       color: SnapColors.primaryLight,
                       borderRadius: BorderRadius.circular(8),
