@@ -3177,61 +3177,106 @@ functions.http('analyzeProduct', async (req, res) => {
         // nine run here, after every other guard and before
         // description_sentence_case, which stays the last
         // touch on the description.
-        // Guard — sunroof state scrub: a single exterior
-        // photo cannot establish the STATE of a sunroof, but
-        // the model asserts one anyway (round 24 T5: "with a
-        // sunroof tilted open and multi-spoke alloy wheels" —
-        // Claude docked the unverifiable state claim). On an
-        // Automotive result the "with a sunroof <state> and/,"
-        // construction comes out whole, conjunction collapsed
-        // so the sentence stays grammatical, a trailing
-        // ", with a sunroof <state>" clause comes out, and
-        // any remaining state words ("tilted open", "opened",
-        // "open") are stripped off the word "sunroof" itself.
-        // A bare presence mention ("a sunroof") carries no
-        // state word and stands exactly as written.
+        // Round 27 guard — sunroof generic scrub (REPLACES
+        // the round 25 sunroof_state_scrub and the round 26
+        // sunroof_tilt_scrub, which stood in this position):
+        // two rounds of narrowing failed to hold this claim.
+        // Round 25 removed sunroof STATE claims ("with a
+        // sunroof tilted open and multi-spoke alloy wheels");
+        // the model rephrased the same unverifiable claim as
+        // a tilt sunroof. Round 26 removed the tilt forms;
+        // the model rephrased again ("...multi-spoke alloy
+        // wheels, and a tilted sunroof", round 26 T5
+        // canonical) and a bare presence mention still stood
+        // ("...grille badging, and a sunroof", round 26 T5
+        // lat3). Three consecutive judge rounds (24, 25, 26)
+        // deducted for every sunroof variant, because
+        // neither the roof panel's presence nor its state can
+        // be verified from a single exterior photo. The scrub
+        // is now generic: on an Automotive result EVERY
+        // sunroof mention comes out of the description —
+        // state claims, tilt claims and bare presence
+        // mentions alike. Conjunction-carrying phrases come
+        // out whole with the surviving conjunction kept
+        // ("with a sunroof tilted open and X" -> "with X"),
+        // list items and trailing clauses come out whole, a
+        // sentence whose only content is a sunroof claim
+        // drops whole, and any remaining mention is removed
+        // at sentence level with the seams tidied. The
+        // product tradeoff is accepted and deliberate: a car
+        // whose sunroof is genuinely visible loses the
+        // mention (the seller can re-add it in the editable
+        // draft) — an unverifiable claim shipped in every
+        // listing is the worse failure. The never-blank
+        // convention holds: if the removals would empty the
+        // description it is left unchanged
+        // (description_fallback downstream handles true
+        // empties).
         if (p.category === 'Automotive' &&
             typeof p.short_description === 'string' && p.short_description) {
-          let sunDesc25 = p.short_description;
-          sunDesc25 = sunDesc25.replace(/\bwith a sunroof (?:tilted )?open(?:ed)?\s+and\s+/gi, 'with ');
-          sunDesc25 = sunDesc25.replace(/\bwith a sunroof (?:tilted )?open(?:ed)?,\s+/gi, 'with ');
-          sunDesc25 = sunDesc25.replace(/,\s*with a sunroof (?:tilted )?open(?:ed)?\b/gi, '');
-          sunDesc25 = sunDesc25.replace(/\bsunroof (?:tilted open|opened)\b/gi, 'sunroof');
-          sunDesc25 = sunDesc25.replace(/\bsunroof open\b/gi, 'sunroof');
-          if (sunDesc25 !== p.short_description) {
-            p.short_description = sunDesc25;
-            appliedGuards.push('sunroof_state_scrub');
+          const SUN_NOUN27 = '(?:(?:tilt|tilted|open|opened)\\s+)?sunroof\\b';
+          const SUN_STATE27 = '(?:tilted\\s+open|tilted|opened|open)';
+          const SUN_TAIL27 = `(?:\\s+${SUN_STATE27}|\\s+shown\\s+in\\s+(?:an?\\s+)?(?:open\\s+)?tilt(?:ed)?(?:\\s+position)?)?`;
+          const SUN_PHRASE27 = `(?:a\\s+|an\\s+|the\\s+)?${SUN_NOUN27}${SUN_TAIL27}`;
+          let sunDesc27 = p.short_description;
+          // Conjunction-carrying phrases: the claim comes
+          // out, the surviving conjunction stays.
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`\\bwith an? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?\\s+and\\s+`, 'gi'), 'with ');
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`\\bwith an? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?,\\s+`, 'gi'), 'with ');
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`\\ban? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?\\s+and\\s+`, 'gi'), '');
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`,\\s*${SUN_NOUN27}(?:\\s+${SUN_STATE27})?,\\s*`, 'gi'), ', ');
+          // List items and trailing clauses come out whole.
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`,\\s*and an? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?`, 'gi'), '');
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`,\\s*with an? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?`, 'gi'), '');
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`\\s+with an? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?`, 'gi'), '');
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`\\ban? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?,\\s*`, 'gi'), '');
+          sunDesc27 = sunDesc27.replace(
+            new RegExp(`\\band an? ${SUN_NOUN27}(?:\\s+${SUN_STATE27})?`, 'gi'), '');
+          // Sentence level: a sentence whose only content
+          // is a sunroof claim drops whole; any other
+          // sentence still carrying a mention loses the noun
+          // phrase, and a remainder of pure debris (function
+          // and state words only) drops with it.
+          if (/sunroof/i.test(sunDesc27)) {
+            const SUN_ONLY_A27 = new RegExp(
+              `^(?:(?:it|this(?:\\s+\\w+)?|the\\s+\\w+)\\s+)?(?:has|have|features?|featuring|comes\\s+with|is\\s+equipped\\s+with)\\s+${SUN_PHRASE27}$`, 'i');
+            const SUN_ONLY_B27 = new RegExp(
+              `^${SUN_PHRASE27}(?:\\s+is\\s+${SUN_STATE27}|\\s+${SUN_STATE27})?$`, 'i');
+            const DEBRIS27 = /^(?:is|was|are|were|open|opened|with|and|the|a|an|it|this|has|have)$/i;
+            const keptSents27 = [];
+            for (const sent27 of sunDesc27.split(/(?<=[.!?])\s+/)) {
+              if (!/sunroof/i.test(sent27)) { keptSents27.push(sent27); continue; }
+              const core27 = sent27.trim().replace(/[.!?]+$/, '');
+              if (SUN_ONLY_A27.test(core27) || SUN_ONLY_B27.test(core27)) continue;
+              let cleaned27 = sent27.replace(new RegExp(SUN_PHRASE27, 'gi'), '');
+              cleaned27 = cleaned27
+                .replace(/\bwith\s+(for|in|on|at|during|from)\b/gi, '$1')
+                .replace(/\s+and\s+([.!?])/g, '$1')
+                .replace(/,\s*,/g, ',')
+                .replace(/,\s*([.!?])/g, '$1')
+                .replace(/,\s*(?:equipped|fitted)\s*([.!?])\s*$/i, '$1')
+                .replace(/^\s*and\s+/i, '');
+              cleaned27 = tidyText(cleaned27);
+              const words27 = cleaned27.replace(/[^A-Za-z ]/g, ' ')
+                .trim().split(/\s+/).filter(Boolean);
+              if (words27.length === 0) continue;
+              if (words27.every((w) => DEBRIS27.test(w))) continue;
+              keptSents27.push(cleaned27);
+            }
+            sunDesc27 = keptSents27.join(' ');
           }
-        }
-        // Round 26 guard — sunroof tilt scrub: the state
-        // scrub above leaves a tilt-presence claim standing
-        // (round 25 T5: "...multi-spoke wheels, and a tilt
-        // sunroof." — the tilted-open state came out in
-        // round 25 but the model rephrased the same
-        // unverifiable claim as a tilt sunroof, and Claude
-        // docked it again: a single exterior photo cannot
-        // establish the roof panel's mechanism either). On an
-        // Automotive result the ", and a tilt sunroof" list
-        // item and the " with a tilt sunroof" phrase come out
-        // whole, an "a tilt sunroof, " list item comes out,
-        // and any standalone "tilt sunroof" left standing
-        // loses the tilt word, mirroring the state scrub's
-        // fallback. A bare "sunroof" with no tilt word
-        // carries no tilt claim and stands exactly as
-        // written.
-        if (p.category === 'Automotive' &&
-            typeof p.short_description === 'string' && p.short_description) {
-          let tiltDesc26 = p.short_description;
-          tiltDesc26 = tiltDesc26.replace(/,\s+and a tilt sunroof\b/gi, '');
-          tiltDesc26 = tiltDesc26.replace(/\s+with a tilt sunroof\b/gi, '');
-          tiltDesc26 = tiltDesc26.replace(/\ba tilt sunroof,\s*/gi, '');
-          tiltDesc26 = tiltDesc26.replace(/\btilt sunroof\b/gi, 'sunroof');
-          if (tiltDesc26 !== p.short_description) {
-            // Tidy only the seams the removal left (double
-            // spaces, a space before punctuation).
-            tiltDesc26 = tidyText(tiltDesc26);
-            p.short_description = tiltDesc26;
-            appliedGuards.push('sunroof_tilt_scrub');
+          if (sunDesc27 !== p.short_description && sunDesc27.trim()) {
+            sunDesc27 = sunDesc27.replace(/,\s*,/g, ',').replace(/,\s*([.!?])/g, '$1');
+            p.short_description = tidyText(sunDesc27);
+            appliedGuards.push('sunroof_generic_scrub');
           }
         }
         // Guard — low-res detail scrub: sibling of the round
@@ -3490,6 +3535,43 @@ functions.http('analyzeProduct', async (req, res) => {
           if (cappedDesc23 !== p.short_description) {
             p.short_description = cappedDesc23;
             appliedGuards.push('description_sentence_case');
+          }
+        }
+        // Round 27 guard — condition wear sync: the final
+        // consistency check on the condition field.
+        // condition_by_construction derives the field from
+        // visible_damage mid-chain and is its only other
+        // writer, but it deliberately leaves a Real Estate
+        // condition untouched when damage exists (the round
+        // 11 property rule), so the contradiction shape —
+        // condition "Not assessed from photo" shipped
+        // alongside real visible_damage wear entries (round
+        // 26 T13 evidence: three wear entries under a "Not
+        // assessed" condition) — can still reach the output
+        // wherever that derivation does not run or does not
+        // apply. Damage entries mean wear WAS assessed, so
+        // the field must say so, in the canonical string the
+        // model itself emits. Chain position: late in the
+        // recognized branch, after every damage-affecting
+        // guard and immediately before description_fallback
+        // (edition_final_check remains the absolute last
+        // guard); this is the last writer of the field. A
+        // "none"-style entry ("None visible", "No damage")
+        // is not a damage entry — the same NONE_LIKE test
+        // condition_by_construction uses — so an array
+        // carrying only those never fires the sync, and an
+        // empty array never fires it either. Any other
+        // condition value stands exactly as written, and
+        // refusals never reach this branch.
+        {
+          const NONE_LIKE27 = /^(?:none|n\/a|na|nil|nothing|none\s+visible|no\s+(?:visible\s+)?(?:damage|defects?|scratches|scuffs|dents|wear|marks|issues?)|not\s+(?:visible|assessed))[.\s]*$/i;
+          const wearEntries27 = Array.isArray(p.visible_damage)
+            ? p.visible_damage.filter((x) => typeof x === 'string' &&
+                x.trim().length > 0 && !NONE_LIKE27.test(x.trim()))
+            : [];
+          if (p.condition === 'Not assessed from photo' && wearEntries27.length > 0) {
+            p.condition = 'Used - visible wear noted in photos';
+            appliedGuards.push('condition_wear_sync');
           }
         }
         // Round 26 guard — description fallback: the low-res
