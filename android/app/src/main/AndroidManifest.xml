@@ -1,5 +1,10 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- The app does not use an advertising ID. The Facebook SDK pulls
+         this permission in through manifest merge; remove it so the
+         Play advertising ID declaration (No) stays truthful. -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove"/>
     <application
         android:label="snap2sell"
         android:name="${applicationName}"
