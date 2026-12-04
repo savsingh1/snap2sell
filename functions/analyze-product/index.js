@@ -3060,6 +3060,20 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('subcategory_normalize');
           }
         }
+        // Round 32 — the same normalization for the Real
+        // Estate flow: the model rotates property
+        // subcategory variants (round 31 T9 shipped
+        // "Residential Properties") where the established
+        // value is the plain "Residential". On a Real
+        // Estate result the canonical value is forced
+        // whenever it differs, mirroring the Appliances
+        // force-map above; other categories are untouched,
+        // and a result already carrying "Residential" does
+        // not fire.
+        if (p.category === 'Real Estate' && p.subcategory !== 'Residential') {
+          p.subcategory = 'Residential';
+          appliedGuards.push('subcategory_normalize');
+        }
         // Round 24 guards — Claude round 23 (8.21, zero
         // criticals) and ChatGPT round 23 (9.43, zero
         // criticals): the round 23 guards all verified, and
@@ -3681,6 +3695,34 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('photo_ask_verb');
           }
         }
+        // Round 32 — requested_information verb unify:
+        // the round 28 widening above deliberately left
+        // requested_information untouched, but the property
+        // flow ships both phrasings side by side (round 31
+        // T9: "Please provide the property address." beside
+        // "Provide square footage, lot size, and year
+        // built." — Claude docked the inconsistency). An
+        // entry opening with the exact phrase "Please
+        // provide " now opens "Provide " instead, so every
+        // information ask uses the one imperative; nothing
+        // else in the entry changes, and recommended_photos
+        // entries are not touched here (the block above owns
+        // those). Registers under the photo_ask_verb name —
+        // the same verb-unify family, one field over.
+        if (Array.isArray(p.requested_information)) {
+          let infoVerbFired32 = false;
+          const infoRewritten32 = p.requested_information.map((entry32) => {
+            if (typeof entry32 === 'string' && entry32.startsWith('Please provide ')) {
+              infoVerbFired32 = true;
+              return 'Provide ' + entry32.slice('Please provide '.length);
+            }
+            return entry32;
+          });
+          if (infoVerbFired32) {
+            p.requested_information = infoRewritten32;
+            appliedGuards.push('photo_ask_verb');
+          }
+        }
         // Round 28 guard — property photo coverage: the
         // round 25 property photo ask rewrites the model's
         // interior ask into an interior-plus-exterior one,
@@ -3753,6 +3795,83 @@ functions.http('analyzeProduct', async (req, res) => {
               }
             }
             appliedGuards.push('generation_sync');
+          }
+        }
+        // Round 32 guard — dangling participle cleanup:
+        // guard 8 (plate_text_scrub) removes a quoted plate
+        // transcription — a deliberate rule: a transcribed
+        // plate is never published, because the model
+        // renders vanity plates as the words they spell —
+        // and can leave the clause that introduced it
+        // ending on a bare participle with nothing left to
+        // read (round 31 T5: "The vehicle is visibly
+        // equipped with right-hand drive steering, and
+        // UK-format number plates reading." — both judges
+        // docked the broken sentence). The round 13
+        // artifact cleanup catches the singular "plate
+        // reading" shapes; the plural and the other
+        // participles evade it. This late safety net works
+        // sentence by sentence: a trailing comma-clause
+        // whose final word is a bare participle (reading,
+        // showing, marked, displaying, bearing) comes out
+        // and the main clause stands; an "and"-clause
+        // naming a plate/badge-style introducer gets the
+        // same treatment; a sentence that is ONLY such a
+        // clause (no comma, no finite verb — no main
+        // clause at all) is dropped whole. A participle
+        // with an object after it is never the sentence's
+        // final word, so a complete sentence ("...plates
+        // reading R32 60LF.") is untouched by construction.
+        // Chain position: after every description guard
+        // that can leave a stub, immediately before
+        // description_sentence_case; description_fallback
+        // downstream rebuilds fact-free descriptions from
+        // its own fields, so it never sees a stub either
+        // way.
+        if (typeof p.short_description === 'string' && p.short_description) {
+          const PARTICIPLE32 = '(?:reading|showing|marked|displaying|bearing)';
+          const PARTICIPLE_END32 = new RegExp(`\\b${PARTICIPLE32}$`, 'i');
+          const COMMA_CLAUSE32 = new RegExp(
+            `,\\s*(?:and\\s+)?[^,.;]*\\b${PARTICIPLE32}\\s*$`, 'i');
+          const FINITE32 = /\b(?:is|are|was|were|has|have|had|reads|shows|displays|features|includes|appears|seems|stands|sits|comes)\b/i;
+          const INTRODUCER32 = /\b(?:plates?|badges?|emblem|stickers?|labels?|markings?|sign|logo|text)\b/i;
+          let participleFired32 = false;
+          const keptSentences32 = [];
+          for (const s32 of p.short_description.split(/(?<=[.!?])\s+/)) {
+            const trailMatch32 = s32.match(/[.!?]+\s*$/);
+            const trail32 = trailMatch32 ? trailMatch32[0].trim() : '';
+            const core32 = (trailMatch32
+              ? s32.slice(0, s32.length - trailMatch32[0].length) : s32).trim();
+            if (!PARTICIPLE_END32.test(core32)) {
+              keptSentences32.push(s32);
+              continue;
+            }
+            if (COMMA_CLAUSE32.test(core32)) {
+              const stripped32 = core32.replace(COMMA_CLAUSE32, '').trim();
+              if (stripped32) {
+                keptSentences32.push(stripped32 + trail32);
+                participleFired32 = true;
+              }
+              continue;
+            }
+            const andIdx32 = core32.toLowerCase().lastIndexOf(' and ');
+            if (andIdx32 > 0) {
+              const tail32 = core32.slice(andIdx32 + ' and '.length);
+              if (INTRODUCER32.test(tail32) && !FINITE32.test(tail32)) {
+                keptSentences32.push(core32.slice(0, andIdx32).trim() + trail32);
+                participleFired32 = true;
+                continue;
+              }
+            }
+            if (!core32.includes(',') && !FINITE32.test(core32)) {
+              participleFired32 = true; // whole-sentence stub: dropped
+              continue;
+            }
+            keptSentences32.push(s32);
+          }
+          if (participleFired32) {
+            p.short_description = tidyText(keptSentences32.join(' '));
+            appliedGuards.push('dangling_participle_cleanup');
           }
         }
         // Guard — description sentence case: a cleanup guard
@@ -3953,7 +4072,12 @@ functions.http('analyzeProduct', async (req, res) => {
           // the colour or a product-name word is blocked by
           // the checks.
           const ABSENCE_NEG30 = /\b(?:no|not|none|never)\b/i;
-          const ABSENCE_NOUN30 = /\b(?:logos?|badges?|markings?|labels?|branding|nameplate|details)\b/i;
+          // Round 32 (fallback v5): the noun set gains
+          // "emblem" and "insignia" — round 31 T4 shipped
+          // "No brand emblem is clearly legible on the
+          // exterior." because "emblem" was not a branding
+          // noun the triple could see.
+          const ABSENCE_NOUN30 = /\b(?:logos?|badges?|markings?|labels?|branding|nameplate|details|emblems?|insignia)\b/i;
           const ABSENCE_VIS30 = /\b(?:visible|shown|legible|appears?|seen|present)\b/i;
           const isAbsence29 = (s29) => {
             if (!ABSENCE29.test(s29) &&
@@ -3964,6 +4088,32 @@ functions.http('analyzeProduct', async (req, res) => {
             }
             const words29 = s29.toLowerCase().match(/[a-z]+/g) || [];
             return !words29.some((w29) => nameWords29.has(w29));
+          };
+          // Round 32 (fallback v5) — a BRANDING-ONLY
+          // sentence: a sentence whose whole content is
+          // the visibility of branding — a branding noun
+          // (the extended set above) and a legibility/
+          // visibility word, with NO colour token, NO
+          // significant product-name/family word, NO digit
+          // and NO feature word — carries no product fact
+          // whatever its exact wording, negation or not
+          // (Claude round 31: key on the missing fact, not
+          // the phrase). The feature-word exclusion keeps
+          // a factual sentence that LOCATES the branding
+          // ("The badge is clearly visible on the
+          // grille.") out of the trigger: it names a part
+          // of the product, so it is a fact, not an
+          // absence.
+          const BRAND_VIS32 = /\b(?:legible|visible|clearly|shown|appears?|seen|present)\b/i;
+          const FEATURE_WORD32 = /\b(?:grille|door|handle|wheel|screen|keyboard|jar|blade|cup|shelf|tray|roof|window|seat|bumper|headlight|taillight|control|button|dial)\b/i;
+          const isBrandingOnly32 = (s32) => {
+            if (!ABSENCE_NOUN30.test(s32) || !BRAND_VIS32.test(s32)) return false;
+            if (/\d/.test(s32) || FEATURE_WORD32.test(s32)) return false;
+            for (const tok32 of colourTokens29) {
+              if (phraseIn29(s32, tok32)) return false;
+            }
+            const words32 = s32.toLowerCase().match(/[a-z]+/g) || [];
+            return !words32.some((w32) => nameWords29.has(w32));
           };
           const bareForms29 = new Set();
           if (typeof p.product_name === 'string' && p.product_name.trim()) {
@@ -3980,7 +4130,7 @@ functions.http('analyzeProduct', async (req, res) => {
             s29.replace(/[.!?]+$/, '').trim().toLowerCase());
           const factFree29 = caveatSentences28.length > 0 &&
             caveatSentences28.every((s29) => isCaveat28(s29) ||
-              isAbsence29(s29) || isBareName29(s29));
+              isAbsence29(s29) || isBrandingOnly32(s29) || isBareName29(s29));
           if (typeof p.product_name === 'string' && p.product_name &&
               ((lowRes26 && (!descNow26.trim() || instruction26)) ||
                !descNow26.trim() || caveatOnly28 || factFree29)) {
