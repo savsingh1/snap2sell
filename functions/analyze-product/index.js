@@ -3066,10 +3066,27 @@ functions.http('analyzeProduct', async (req, res) => {
         // and other categories keep the wording.
         if (p.category === 'Real Estate' &&
             typeof p.short_description === 'string' && p.short_description) {
+          // Round 29: the removal set widens to the other
+          // architectural-style guesses an exterior photo
+          // cannot establish — "split-level", "split level",
+          // "bi-level", "ranch-style", "ranch style" (round
+          // 28 T9: "Single-family split-level or ranch-style
+          // home featuring ..." shipped untouched, and Claude
+          // docked the hedged layout guess). A hedged PAIR of
+          // style words joined by "or"/"and" comes out as a
+          // unit first, so no orphaned conjunction is left
+          // behind ("split-level or ranch-style home" ->
+          // "home"); lone mentions then come out exactly as
+          // the multi-level tokens did.
+          const STYLE29 = String.raw`(?:multi-level|multilevel|split-level|split\s+level|bi-level|ranch-style|ranch\s+style)`;
           let layoutDesc24 = p.short_description
-            .replace(/\b(?:multi-level|multilevel)\s+/gi, '');
+            .replace(new RegExp(String.raw`\b${STYLE29}\s+(?:or|and)\s+${STYLE29}\s+`, 'gi'), '');
           layoutDesc24 = layoutDesc24
-            .replace(/\s+\b(?:multi-level|multilevel)$/i, '');
+            .replace(new RegExp(String.raw`\s+\b${STYLE29}\s+(?:or|and)\s+${STYLE29}$`, 'i'), '');
+          layoutDesc24 = layoutDesc24
+            .replace(new RegExp(String.raw`\b${STYLE29}\s+`, 'gi'), '');
+          layoutDesc24 = layoutDesc24
+            .replace(new RegExp(String.raw`\s+\b${STYLE29}$`, 'i'), '');
           if (layoutDesc24 !== p.short_description) {
             p.short_description = layoutDesc24;
             appliedGuards.push('property_layout_scrub');
@@ -3364,6 +3381,36 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('self_part_accessory_drop');
           }
         }
+        // Guard — packaging accessory drop (round 29): the
+        // round 10 accessories hygiene guard drops an entry
+        // that is nothing but packaging, but its pattern has
+        // no brand-word slot, so "Apple box" — the box the
+        // laptop sits on in the photo, not an accessory
+        // included with it (round 28 T7 shipped
+        // included_accessories ['Apple box'] and Claude
+        // docked it) — survived. An entry whose whole
+        // normalized text (trimmed, space-collapsed,
+        // trailing period stripped, case-insensitive) is a
+        // bare box or packaging mention, optionally led by
+        // "Apple" and/or "original"/"retail", comes out; an
+        // entry naming anything more ("Box of spare
+        // blades", "Storage box with lid", "Original box
+        // and manuals") is a real contents statement and
+        // stays. This chain is the recognized branch, so
+        // refusals never reach it.
+        if (Array.isArray(p.included_accessories)) {
+          const PACKAGING_ONLY29 = /^(?:apple\s+)?(?:original\s+|retail\s+)?box$|^(?:original\s+|retail\s+)?packaging$/;
+          const keptAcc29 = p.included_accessories.filter((e) => {
+            if (typeof e !== 'string') return true;
+            const norm29 = e.trim().replace(/\s+/g, ' ')
+              .replace(/\.$/, '').trim().toLowerCase();
+            return !PACKAGING_ONLY29.test(norm29);
+          });
+          if (keptAcc29.length !== p.included_accessories.length) {
+            p.included_accessories = keptAcc29;
+            appliedGuards.push('packaging_accessory_drop');
+          }
+        }
         // Guard — countertop filler scrub: "countertop" in
         // a bullet blender description is filler that
         // asserts a placement the listing does not need
@@ -3652,8 +3699,11 @@ functions.http('analyzeProduct', async (req, res) => {
         // description text at all. A real description, and a
         // low-res result whose text is not an instruction,
         // stand byte-identical. (Round 28 extends the trigger
-        // to caveat-only descriptions; see the extension
-        // comment inside the block.)
+        // to caveat-only descriptions and round 29 to
+        // fact-free descriptions generally — absence-only
+        // and bare-name shapes — and adds the colour lead
+        // to the non-low-res build; see the extension
+        // comments inside the block.)
         {
           const descNow26 = typeof p.short_description === 'string'
             ? p.short_description : '';
@@ -3701,9 +3751,78 @@ functions.http('analyzeProduct', async (req, res) => {
           };
           const caveatOnly28 = caveatSentences28.length > 0 &&
             caveatSentences28.every(isCaveat28);
+          // Round 29 extension — two more fact-free shapes
+          // reach the same dead end (Claude round 28: T4
+          // 6.5, T7 7.0). (a) An ABSENCE-ONLY description:
+          // every sentence only states what is NOT there
+          // (round 28 T4: "No visible branding or model
+          // badges are shown." — not a caveat, so the round
+          // 28 extension could not see it, and the listing
+          // still carried no product fact). A sentence
+          // counts as an absence statement only when it
+          // carries an absence phrase AND names no colour
+          // token from the result's own colour field
+          // (split on commas/slashes, whole-phrase match)
+          // AND no significant word (length >= 4) of the
+          // product name or family — so a factual sentence
+          // that merely ends with an absence clause blocks
+          // the trigger. (b) A BARE-NAME sentence: a sentence
+          // that is only the product name, or the built
+          // colour-led form of it, carries no fact either,
+          // so a description already reduced to the round
+          // 26/28 fallback's own first sentence plus caveats
+          // is rebuilt — with the colour lead added below.
+          // When EVERY sentence of the description is a
+          // caveat, an absence statement or a bare-name
+          // sentence, the description is treated as empty
+          // for the fallback below; of the original
+          // sentences only the caveats are appended after
+          // the built fallback (absence statements and the
+          // bare name are replaced by it, not repeated).
+          const colourTokens29 = typeof p.color === 'string'
+            ? p.color.split(/[,/]/).map((s) => s.trim()).filter(Boolean)
+            : [];
+          const colourWord29 = typeof p.color === 'string' &&
+            /^[A-Za-z]+$/.test(p.color.trim()) ? p.color.trim() : '';
+          const phraseIn29 = (text29, phrase29) => new RegExp(
+            `(^|[^A-Za-z])${phrase29.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z]|$)`, 'i')
+            .test(text29);
+          const nameWords29 = new Set();
+          for (const src29 of [p.product_name, p.product_family]) {
+            if (typeof src29 === 'string') {
+              for (const w29 of src29.match(/[A-Za-z]+/g) || []) {
+                if (w29.length >= 4) nameWords29.add(w29.toLowerCase());
+              }
+            }
+          }
+          const ABSENCE29 = /no (?:visible|apparent|discernible)|not visible|none visible|no branding|no badges?|no markings?|no logos?|no labels?/i;
+          const isAbsence29 = (s29) => {
+            if (!ABSENCE29.test(s29)) return false;
+            for (const tok29 of colourTokens29) {
+              if (phraseIn29(s29, tok29)) return false;
+            }
+            const words29 = s29.toLowerCase().match(/[a-z]+/g) || [];
+            return !words29.some((w29) => nameWords29.has(w29));
+          };
+          const bareForms29 = new Set();
+          if (typeof p.product_name === 'string' && p.product_name.trim()) {
+            const nm29 = p.product_name.trim().toLowerCase();
+            bareForms29.add(nm29);
+            if (colourTokens29.length > 0) {
+              bareForms29.add(`${colourTokens29[0].toLowerCase()} ${nm29}`);
+            }
+            if (colourWord29) {
+              bareForms29.add(`${colourWord29.toLowerCase()} ${nm29}`);
+            }
+          }
+          const isBareName29 = (s29) => bareForms29.has(
+            s29.replace(/[.!?]+$/, '').trim().toLowerCase());
+          const factFree29 = caveatSentences28.length > 0 &&
+            caveatSentences28.every((s29) => isCaveat28(s29) ||
+              isAbsence29(s29) || isBareName29(s29));
           if (typeof p.product_name === 'string' && p.product_name &&
               ((lowRes26 && (!descNow26.trim() || instruction26)) ||
-               !descNow26.trim() || caveatOnly28)) {
+               !descNow26.trim() || caveatOnly28 || factFree29)) {
             let fallback26;
             if (lowRes26) {
               const lowerName26 = p.product_name.toLowerCase();
@@ -3718,15 +3837,35 @@ functions.http('analyzeProduct', async (req, res) => {
                 : lowerName26.replace(/^./, (c) => c.toUpperCase());
               fallback26 = `${lead26}. No brand or model markings are legible in the photo.`;
             } else {
-              fallback26 = `${p.product_name}.`;
+              // Round 29: the built sentence leads with the
+              // colour when the result carries one and the
+              // name does not already contain the colour's
+              // first token (round 28 T7: the fallback
+              // shipped the bare "Apple MacBook." although
+              // the colour field read "Space Gray" — Claude
+              // prescribed the colour in the fallback).
+              const colourLead29 = colourTokens29.length > 0
+                ? colourTokens29[0] : '';
+              fallback26 = (colourLead29 &&
+                  !phraseIn29(p.product_name, colourLead29))
+                ? `${colourLead29} ${p.product_name}.`
+                : `${p.product_name}.`;
             }
             // Round 28: on the caveat-only path the original
             // caveat sentences ride after the built fallback
             // (never duplicated inside it), so the shipped
             // text is the factual sentence plus the caveat.
-            if (caveatOnly28 && descNow26.trim()) {
-              const caveatText28 = caveatSentences28.join(' ');
-              if (!fallback26.includes(caveatText28)) {
+            // Round 29: the append also applies when the
+            // fact-free trigger fired — but only the caveat
+            // sentences ride; absence statements and the
+            // bare-name sentence are replaced by the built
+            // fallback, not repeated after it. On the pure
+            // caveat-only path every sentence is a caveat,
+            // so the filter changes nothing there.
+            if ((caveatOnly28 || factFree29) && descNow26.trim()) {
+              const caveatText28 = caveatSentences28
+                .filter(isCaveat28).join(' ');
+              if (caveatText28 && !fallback26.includes(caveatText28)) {
                 fallback26 = `${fallback26} ${caveatText28}`;
               }
             }
