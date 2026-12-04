@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../app_theme.dart';
 import '../models/item.dart';
 import '../providers/app_state.dart';
+import '../services/app_version.dart';
 import '../widgets/capture_helpers.dart';
 import 'payment_methods_screen.dart';
 import 'premium_screen.dart';
@@ -70,8 +71,7 @@ class ProfileScreen extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _Stat(
-                      value: '${appState.items.length}', label: 'Listings'),
+                  _Stat(value: '${appState.items.length}', label: 'Listings'),
                   _Stat(value: '$posted', label: 'Posted'),
                   _Stat(value: '$sold', label: 'Sold'),
                   _Stat(
@@ -125,10 +125,9 @@ class ProfileScreen extends StatelessWidget {
                 _Tile(
                   icon: Icons.history_rounded,
                   title: 'Past Listings',
-                  subtitle:
-                      '${appState.items.length} in your library',
-                  onTap: () => showComingSoon(
-                      context, 'The full listings archive'),
+                  subtitle: '${appState.items.length} in your library',
+                  onTap: () =>
+                      showComingSoon(context, 'The full listings archive'),
                 ),
                 const Divider(height: 1, indent: 16, endIndent: 16),
                 _Tile(
@@ -141,12 +140,20 @@ class ProfileScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
+          // The version is read from the package at runtime so this
+          // label can never go stale again (it hardcoded v0.1.0 while
+          // the package was already 0.1.1). Falls back to the old
+          // static text if the lookup fails.
           Center(
-            child: Text(
-              'Snap2Sell v0.1.0 • Snap it. Sell it. Done.',
-              style: TextStyle(
-                color: SnapColors.textMuted.withValues(alpha: 0.8),
-                fontSize: 12,
+            child: FutureBuilder<String>(
+              future: AppVersion.footerLabel(),
+              initialData: AppVersion.fallbackFooterLabel,
+              builder: (context, snapshot) => Text(
+                snapshot.data ?? AppVersion.fallbackFooterLabel,
+                style: TextStyle(
+                  color: SnapColors.textMuted.withValues(alpha: 0.8),
+                  fontSize: 12,
+                ),
               ),
             ),
           ),
@@ -234,13 +241,11 @@ class _Tile extends StatelessWidget {
         ),
         child: Icon(icon, color: SnapColors.primary, size: 22),
       ),
-      title: Text(title,
-          style: const TextStyle(fontWeight: FontWeight.w600)),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
       subtitle: Text(subtitle,
-          style:
-              const TextStyle(color: SnapColors.textMuted, fontSize: 13)),
-      trailing: const Icon(Icons.chevron_right_rounded,
-          color: SnapColors.textMuted),
+          style: const TextStyle(color: SnapColors.textMuted, fontSize: 13)),
+      trailing:
+          const Icon(Icons.chevron_right_rounded, color: SnapColors.textMuted),
       onTap: onTap,
     );
   }
