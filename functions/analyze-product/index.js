@@ -4372,6 +4372,152 @@ functions.http('analyzeProduct', async (req, res) => {
             }
           }
         }
+        // Round 35 guard — caveat dedupe: the model can
+        // state the same model-determination caveat twice
+        // in one description, once as an "unverified"
+        // sentence and once as the canonical exact-model
+        // sentence (round 34 T8: "Exact year and
+        // sub-family remain unverified. ... The exact
+        // model cannot be determined from the photo." —
+        // Claude docked the duplication). When a sentence
+        // carries a "remain(s) unverified" clause AND a
+        // LATER sentence carries the "cannot be
+        // determined / cannot be verified" statement, the
+        // unverified clause is redundant and comes out:
+        // the whole sentence when the clause is the
+        // sentence (nothing else of substance remains),
+        // otherwise just the clause span, tidied. A lone
+        // "remain unverified" with no later determination
+        // sentence, and a determination sentence with no
+        // unverified clause, both stand byte-identical —
+        // the honesty is never removed, only the
+        // duplication. Chain position: after
+        // description_fallback (so it judges the final
+        // text the fallback may have built) and before
+        // edition_final_check.
+        {
+          const descB35 = typeof p.short_description === 'string'
+            ? p.short_description : '';
+          if (descB35.trim()) {
+            const sentencesB35 = descB35.split(/(?<=[.!?])\s+/);
+            const isDetermination35 = (s35) =>
+              /\bcannot be (?:determined|verified)\b/i.test(s35);
+            const clauseRe35 = /[^,;.]*?\bremain(?:s)?\s+unverified\b[^,;.]*/i;
+            let changedB35 = false;
+            const keptB35 = [];
+            for (let i35 = 0; i35 < sentencesB35.length; i35++) {
+              const s35 = sentencesB35[i35];
+              const hasLater35 = sentencesB35.some(
+                (o35, j35) => j35 > i35 && isDetermination35(o35));
+              if (!hasLater35 || !clauseRe35.test(s35)) {
+                keptB35.push(s35);
+                continue;
+              }
+              const residue35 = s35.replace(clauseRe35, '')
+                .replace(/\s+/g, ' ')
+                .replace(/,\s*,/g, ',')
+                .replace(/\s+,/g, ',')
+                .replace(/,([.!?])$/g, '$1')
+                .replace(/^[\s,;]+/, '')
+                .replace(/[\s,;]+$/, '')
+                .trim();
+              const residueWords35 = residue35
+                ? residue35.split(/\s+/).filter(Boolean).length : 0;
+              if (residueWords35 < 3) {
+                // The clause WAS the sentence: drop it.
+                changedB35 = true;
+                continue;
+              }
+              // Embedded clause: keep the tidied remainder,
+              // dropping a stranded leading conjunction and
+              // restoring sentence shape.
+              let kept35 = residue35.replace(/^(?:and|but)\s+/i, '');
+              kept35 = kept35.replace(/^./, (c) => c.toUpperCase());
+              if (!/[.!?]$/.test(kept35)) kept35 += '.';
+              keptB35.push(kept35);
+              changedB35 = true;
+            }
+            if (changedB35) {
+              const deduped35 = keptB35.join(' ');
+              if (deduped35 && deduped35 !== descB35) {
+                p.short_description = deduped35;
+                appliedGuards.push('caveat_dedupe');
+              }
+            }
+          }
+        }
+        // Round 35 guard — description facts repair: the
+        // model's free text can come back THIN — a single
+        // sentence that drops facts the SAME result
+        // already carries in its structured fields (round
+        // 34 T3: the whole description was the placard
+        // sentence, while included_accessories carried the
+        // charging case the text never mentioned; Claude's
+        // standing churn complaint). When the description
+        // is thin (at most one sentence-ending period, or
+        // under 110 characters), the result is recognized
+        // and not Real Estate, and description_fallback
+        // did NOT fire for this output (a fallback-built
+        // text is already the settled repair), the missing
+        // facts are appended as sentences built ONLY from
+        // the output's own fields, in priority order, each
+        // only when its fact is absent from the text:
+        // (1) "Includes <a>, <b> and <c>." from
+        // included_accessories (1-3 real entries, verbatim;
+        // skipped when any entry already appears in the
+        // description); (2) "Colour: <colour field>." when
+        // the colour field carries 2+ comma-separated
+        // values and none of them appears in the
+        // description. At most two sentences are appended.
+        // Nothing is invented: every word of the repair
+        // comes from the result's own structured fields.
+        // Chain position: after caveat_dedupe, before
+        // edition_final_check; brand_casing remains the
+        // last guard.
+        {
+          const descA35 = typeof p.short_description === 'string'
+            ? p.short_description : '';
+          if (p.recognized && p.category !== 'Real Estate' &&
+              descA35.trim() &&
+              !appliedGuards.includes('description_fallback')) {
+            const periodCount35 = (descA35.match(/\.(?=\s|$)/g) || []).length;
+            const thin35 = periodCount35 <= 1 || descA35.trim().length < 110;
+            if (thin35) {
+              const presentIn35 = (phrase35) => new RegExp(
+                `(^|[^A-Za-z])${phrase35.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z]|$)`, 'i')
+                .test(descA35);
+              const NONE_LIKE35 = /^(?:none|n\/a|na|nil|nothing|none\s+visible|no\s+(?:visible\s+)?(?:damage|defects?|scratches|scuffs|dents|wear|marks|issues?)|not\s+(?:visible|assessed))[.\s]*$/i;
+              const appended35 = [];
+              const acc35 = Array.isArray(p.included_accessories)
+                ? p.included_accessories
+                    .filter((x) => typeof x === 'string' && x.trim() &&
+                      !NONE_LIKE35.test(x.trim()))
+                    .map((x) => x.trim())
+                : [];
+              if (acc35.length >= 1 && acc35.length <= 3 &&
+                  !acc35.some((a35) => presentIn35(a35))) {
+                const list35 = acc35.length === 1 ? acc35[0]
+                  : acc35.length === 2 ? `${acc35[0]} and ${acc35[1]}`
+                  : `${acc35[0]}, ${acc35[1]} and ${acc35[2]}`;
+                appended35.push(`Includes ${list35}.`);
+              }
+              if (appended35.length < 2 &&
+                  typeof p.color === 'string' && p.color.trim()) {
+                const colourVals35 = p.color.split(',')
+                  .map((s) => s.trim()).filter(Boolean);
+                if (colourVals35.length >= 2 &&
+                    !colourVals35.some((v35) => presentIn35(v35))) {
+                  appended35.push(`Colour: ${p.color.trim()}.`);
+                }
+              }
+              if (appended35.length > 0) {
+                const base35 = descA35.replace(/\s+$/, '');
+                p.short_description = `${base35}${/[.!?]$/.test(base35) ? '' : '.'} ${appended35.join(' ')}`;
+                appliedGuards.push('description_facts_repair');
+              }
+            }
+          }
+        }
         // Round 26 guard — edition final check (the T3
         // mechanism fix): the mid-chain edition_consistency
         // guard reads the description as it stands MID-CHAIN,
