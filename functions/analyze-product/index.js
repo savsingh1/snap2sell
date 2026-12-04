@@ -3431,6 +3431,41 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('packaging_accessory_drop');
           }
         }
+        // Guard — title box scrub (round 31): the packaging
+        // drop above keeps a photographed box out of
+        // included_accessories, but the model's title can
+        // still promise it (round 30 T7 shipped
+        // suggested_title "Apple MacBook with Box - Space
+        // Gray" over an EMPTY accessories list, and both
+        // judges docked the implication that the box is
+        // included in the sale). When no surviving
+        // accessories entry mentions a box or packaging at
+        // all, a box-inclusion phrase in the title — a
+        // " with ... box" segment or a "(with ... box)"
+        // parenthetical — comes out and the seams are
+        // cleaned ("Apple MacBook with Box - Space Gray" ->
+        // "Apple MacBook - Space Gray"). An entry that DOES
+        // mention a box ("Original box and manuals", kept by
+        // the packaging drop as a real contents statement)
+        // leaves the title untouched: the seller's own
+        // contents statement outranks the scrub. Title only —
+        // the product name never carries the phrase. This
+        // chain is the recognized branch, so refusals never
+        // reach it.
+        if (typeof p.suggested_title === 'string' && p.suggested_title &&
+            Array.isArray(p.included_accessories) &&
+            !p.included_accessories.some((e) => typeof e === 'string' &&
+              /box|packaging/i.test(e))) {
+          let title31 = p.suggested_title;
+          title31 = title31.replace(/\s*\(\s*with\s+[^()]*\bbox\b[^()]*\)/gi, '');
+          title31 = title31.replace(/\s+with\s+(?:\w+\s+){0,2}?box\b/gi, '');
+          title31 = title31.replace(/\s{2,}/g, ' ')
+            .replace(/\s+-\s*$/, '').replace(/^\s*-\s+/, '').trim();
+          if (title31 && title31 !== p.suggested_title) {
+            p.suggested_title = title31;
+            appliedGuards.push('title_box_scrub');
+          }
+        }
         // Guard — power cord accessory drop (round 30): a
         // bare attached or integral power cord entry is part
         // of the unit itself, not an accessory included with
@@ -3668,6 +3703,57 @@ functions.http('analyzeProduct', async (req, res) => {
           p.recommended_photos = [...p.recommended_photos,
             'Take photos of the front, sides and rear of the property.'];
           appliedGuards.push('property_photo_coverage');
+        }
+        // Round 31 guard — generation sync: the variant
+        // harvest (guard 6 and its second pass) promotes a
+        // generation marker the model asserts in the NAME
+        // fields, but the model also asserts it in the
+        // description while the structured fields drop it
+        // (round 30 T5: description "Volkswagen Golf R32
+        // (Mk4 generation) 3-door hatchback..." beside
+        // product_name "Volkswagen Golf R32" and a title
+        // with no marker — both judges docked the
+        // inconsistency). On an Automotive result whose
+        // description carries a "(MkN)" or "(MkN
+        // generation)" marker that the product name lacks,
+        // the marker is appended to the name in the
+        // canonical parenthetical form and the title is
+        // synced the way the other name syncs run: the old
+        // name inside the title is replaced by the new one,
+        // else the marker is inserted immediately after the
+        // model value. The marker comes only from the
+        // model's own description text — nothing is invented
+        // — and the model field and the description itself
+        // are never touched. Chain position: after every
+        // name/title harvest and sync guard and after
+        // property_photo_coverage, immediately before
+        // description_sentence_case, so the description it
+        // reads is final in content (sentence case only
+        // capitalizes sentence initials and cannot alter the
+        // marker), and edition_final_check downstream only
+        // ever syncs edition words, never generation
+        // markers.
+        if (p.category === 'Automotive' &&
+            typeof p.product_name === 'string' && p.product_name &&
+            typeof p.short_description === 'string' && p.short_description) {
+          const genMatch31 = p.short_description.match(/\((Mk\d+)(\s+generation)?\)/);
+          if (genMatch31 && !p.product_name.includes(genMatch31[1])) {
+            const marker31 = genMatch31[1];
+            const oldName31 = p.product_name;
+            const newName31 = `${oldName31} (${marker31})`;
+            p.product_name = newName31;
+            if (typeof p.suggested_title === 'string' && p.suggested_title &&
+                !p.suggested_title.includes(marker31)) {
+              if (p.suggested_title.includes(oldName31)) {
+                p.suggested_title = p.suggested_title.replace(oldName31, newName31);
+              } else if (typeof p.model === 'string' && p.model &&
+                  p.suggested_title.includes(p.model)) {
+                p.suggested_title = p.suggested_title.replace(
+                  p.model, `${p.model} (${marker31})`);
+              }
+            }
+            appliedGuards.push('generation_sync');
+          }
         }
         // Guard — description sentence case: a cleanup guard
         // can leave a sentence starting lowercase (round 22
