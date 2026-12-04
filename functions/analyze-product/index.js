@@ -735,6 +735,12 @@ functions.http('analyzeProduct', async (req, res) => {
     // (empty when no guard fires).
     const appliedGuards = [];
     let derivedSuggestedPrice = false;
+    // Round 26: set by edition_final_check (the last guard in
+    // the recognized branch) when it evaluates a name carrying
+    // an edition word or a placard-supported edition; surfaced
+    // as _meta.edition_check so the mechanism's decisions are
+    // auditable after the rounds 18/20/25 T3 failures.
+    let editionCheck26 = null;
     // Round 9: set by guard 2 when it caps confidence; the matching
     // user_message note is applied near the end of the pipeline.
     let lowResCapFired = false;
@@ -796,6 +802,26 @@ functions.http('analyzeProduct', async (req, res) => {
         }
         p.needs_more_photos = rejectionNeedsMore;
         p.recommended_photos = rejectionPhotos;
+        // Round 26 guard — refusal clause scrub: the model's
+        // non-product refusal message can carry a tangled
+        // category clause (round 25 T10: "...rather than a
+        // commercial product or residential real estate
+        // property." — Claude docked the confusing real-estate
+        // clause in the round 24 grade and it came back). On a
+        // non_product_image refusal the two tangled shapes are
+        // replaced by the plain wording; every other refusal
+        // reason, and a message carrying neither shape, stands
+        // byte-identical.
+        if (p.rejection_reason === 'non_product_image' &&
+            typeof p.user_message === 'string' && p.user_message) {
+          const clauseMsg26 = p.user_message
+            .split('a commercial product or residential real estate property').join('a product')
+            .split('a product or residential real estate property for sale').join('a product for sale');
+          if (clauseMsg26 !== p.user_message) {
+            p.user_message = clauseMsg26;
+            appliedGuards.push('refusal_clause_scrub');
+          }
+        }
       } else {
         // Consistency rules the model sometimes misses, enforced the same
         // way: if it asked for more photos, more photos are needed.
@@ -2836,6 +2862,23 @@ functions.http('analyzeProduct', async (req, res) => {
                 }
                 continue;
               }
+              // Round 26 widening (dedupe v2): the model also
+              // phrases the same duplicate as a spec list
+              // ending "are unknown from this exterior view"
+              // (round 25 T7: "Exact year, processor, RAM, and
+              // storage specifications are unknown from this
+              // exterior view." printed directly before the
+              // canonical sentence — Claude docked the
+              // duplicate "unknown" sentences). A sentence
+              // ending in "unknown from this view" or "unknown
+              // from this exterior view" that names a
+              // specification noun is the same duplicate and
+              // comes out whole; the canonical sentence stays.
+              if (/\bare\s+unknown\s+from\s+this\s+(?:exterior\s+)?view[.!?]?$/i.test(t) &&
+                  SPEC_NOUN21.test(t)) {
+                dedupeFired21 = true;
+                continue;
+              }
               kept21.push(s);
             }
             if (dedupeFired21 && kept21.some((s) => s.trim())) {
@@ -3160,6 +3203,37 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('sunroof_state_scrub');
           }
         }
+        // Round 26 guard — sunroof tilt scrub: the state
+        // scrub above leaves a tilt-presence claim standing
+        // (round 25 T5: "...multi-spoke wheels, and a tilt
+        // sunroof." — the tilted-open state came out in
+        // round 25 but the model rephrased the same
+        // unverifiable claim as a tilt sunroof, and Claude
+        // docked it again: a single exterior photo cannot
+        // establish the roof panel's mechanism either). On an
+        // Automotive result the ", and a tilt sunroof" list
+        // item and the " with a tilt sunroof" phrase come out
+        // whole, an "a tilt sunroof, " list item comes out,
+        // and any standalone "tilt sunroof" left standing
+        // loses the tilt word, mirroring the state scrub's
+        // fallback. A bare "sunroof" with no tilt word
+        // carries no tilt claim and stands exactly as
+        // written.
+        if (p.category === 'Automotive' &&
+            typeof p.short_description === 'string' && p.short_description) {
+          let tiltDesc26 = p.short_description;
+          tiltDesc26 = tiltDesc26.replace(/,\s+and a tilt sunroof\b/gi, '');
+          tiltDesc26 = tiltDesc26.replace(/\s+with a tilt sunroof\b/gi, '');
+          tiltDesc26 = tiltDesc26.replace(/\ba tilt sunroof,\s*/gi, '');
+          tiltDesc26 = tiltDesc26.replace(/\btilt sunroof\b/gi, 'sunroof');
+          if (tiltDesc26 !== p.short_description) {
+            // Tidy only the seams the removal left (double
+            // spaces, a space before punctuation).
+            tiltDesc26 = tidyText(tiltDesc26);
+            p.short_description = tiltDesc26;
+            appliedGuards.push('sunroof_tilt_scrub');
+          }
+        }
         // Guard — low-res detail scrub: sibling of the round
         // 24 low-res wear scrub, on the same signal (the
         // user_message resolution note). A photo too small
@@ -3350,6 +3424,53 @@ functions.http('analyzeProduct', async (req, res) => {
             }
           }
         }
+        // Round 26 block — two field-level fixes that run
+        // after the round 25 block and before
+        // description_sentence_case.
+        // Guard — property title sync: a property listing's
+        // title is the property's name; when the model's
+        // title drifts into a synonym variant of the name
+        // (round 25 T9: name "Brick Single-Family House",
+        // title "Brick Single-Family Residential Home" —
+        // Claude docked the title/name mismatch), the title
+        // is set to the name verbatim. Only the Real Estate
+        // flow is synced; a product title is a distinct
+        // marketing string and is never forced to the name.
+        if (p.category === 'Real Estate' &&
+            typeof p.product_name === 'string' && p.product_name &&
+            typeof p.suggested_title === 'string' &&
+            p.suggested_title !== p.product_name) {
+          p.suggested_title = p.product_name;
+          appliedGuards.push('property_title_sync');
+        }
+        // Guard — photo ask verb: the round 25 property
+        // photo ask fixed the verb inside the Real Estate
+        // flow, but the model's "Provide ..." phrasing for a
+        // photo request appears in every flow (round 25 T8:
+        // "Provide consistent photos of the single unit being
+        // sold..." — Claude docked "Provide" as the wrong
+        // verb for a photo ask). For ANY category, a
+        // recommended_photos entry that opens "Provide " and
+        // is about photos gets the plain "Take " opening.
+        // This runs after property_photo_ask, whose rewritten
+        // entries no longer open with "Provide ", so no entry
+        // is processed twice; an entry with no photo content
+        // is not a photo ask and stands.
+        if (Array.isArray(p.recommended_photos)) {
+          let verbFired26 = false;
+          const verbRewritten26 = p.recommended_photos.map((entry26) => {
+            if (typeof entry26 === 'string' &&
+                entry26.startsWith('Provide ') && /photo/i.test(entry26)) {
+              verbFired26 = true;
+              return 'Take ' + entry26.slice('Provide '.length);
+            }
+            return entry26;
+          });
+          if (verbFired26) {
+            p.recommended_photos = verbRewritten26;
+            appliedGuards.push('photo_ask_verb');
+          }
+        }
         // Guard — description sentence case: a cleanup guard
         // can leave a sentence starting lowercase (round 22
         // T4: "...in a white finish. functionality is not
@@ -3371,6 +3492,199 @@ functions.http('analyzeProduct', async (req, res) => {
             appliedGuards.push('description_sentence_case');
           }
         }
+        // Round 26 guard — description fallback: the low-res
+        // scrubs can strip a low-resolution description down
+        // to nothing a buyer can use (round 25 T4: after the
+        // wear and detail sentences came out, the entire
+        // description was the model's instruction sentence
+        // "A full model and serial tag photo is needed to
+        // verify exact capacity and manufacturer." — an
+        // instruction to the user, not a description of the
+        // product; Claude scored it 6.0 and prescribed a
+        // fallback). This runs after every description-
+        // touching guard: on a low-resolution-flagged result
+        // whose description is empty or is wholly an
+        // instruction of that shape, the description is
+        // replaced by a deterministic fallback built from the
+        // result's own fields — the colour (only when it is a
+        // single simple word) and the product name in
+        // sentence case — plus the honest legibility line.
+        // Independently, ANY recognized result left with an
+        // empty description gets the product name alone as
+        // its sentence, so a listing never ships with no
+        // description text at all. A real description, and a
+        // low-res result whose text is not an instruction,
+        // stand byte-identical.
+        {
+          const descNow26 = typeof p.short_description === 'string'
+            ? p.short_description : '';
+          const lowRes26 = typeof p.user_message === 'string' &&
+            /resolution/i.test(p.user_message);
+          const instruction26 = /photo is needed/i.test(descNow26) ||
+            /photo is required/i.test(descNow26) ||
+            descNow26.startsWith('A full model') ||
+            /^(a|the) .*(photo|picture) is needed/i.test(descNow26);
+          if (typeof p.product_name === 'string' && p.product_name &&
+              ((lowRes26 && (!descNow26.trim() || instruction26)) ||
+               !descNow26.trim())) {
+            let fallback26;
+            if (lowRes26) {
+              const lowerName26 = p.product_name.toLowerCase();
+              const colourWord26 = typeof p.color === 'string' &&
+                /^[A-Za-z]+$/.test(p.color.trim()) ? p.color.trim() : '';
+              // With a colour leading, the name follows in
+              // lower case ("White top-freezer refrigerator");
+              // without one, the name opens the sentence
+              // capitalised.
+              const lead26 = colourWord26
+                ? `${colourWord26} ${lowerName26}`
+                : lowerName26.replace(/^./, (c) => c.toUpperCase());
+              fallback26 = `${lead26}. No brand or model markings are legible in the photo.`;
+            } else {
+              fallback26 = `${p.product_name}.`;
+            }
+            if (fallback26 !== descNow26) {
+              p.short_description = fallback26;
+              appliedGuards.push('description_fallback');
+            }
+          }
+        }
+        // Round 26 guard — edition final check (the T3
+        // mechanism fix): the mid-chain edition_consistency
+        // guard reads the description as it stands MID-CHAIN,
+        // but later description guards can remove the very
+        // sentence it synced from — in round 25 the guard
+        // registered as fired, a later cleanup removed the
+        // edition sentence, and the final output shipped
+        // "Huawei FreeBuds 5 Ultimate Edition" at exact level
+        // with no edition evidence anywhere in the final
+        // text (Claude CRITICAL, the rounds 18/20 defect
+        // recurring a third time). This check re-applies the
+        // edition logic to the FINAL description as the
+        // absolute last guard in the chain, cross-checked
+        // against the placard transcription: for a retail
+        // display result (display_unit_warning present) the
+        // placard — a transcription of the sign in the photo
+        // — outranks the model's prose, so the effective
+        // canonical is placard-first; for every other result
+        // the existing description-first order stands. A name
+        // edition the final evidence supports is synced to
+        // it; a name edition NO final evidence supports is
+        // stripped; a placard-supported edition missing from
+        // the name is restored, exactly as the round 22
+        // restore branch does. The mid-chain guard is
+        // untouched — this is a final verification pass over
+        // its result, idempotent because after it the name
+        // agrees with the final evidence (or carries no
+        // edition word for it to act on). The evidence and
+        // the action taken are recorded in _meta as
+        // edition_check whenever a name edition word or a
+        // placard canonical was evaluated.
+        if (typeof p.product_name === 'string' && p.product_name) {
+          const finalDesc26 = typeof p.short_description === 'string'
+            ? p.short_description : '';
+          const descEditions26 = [...finalDesc26.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
+          let descCanonical26 = '';
+          if (descEditions26.length > 0) {
+            descCanonical26 = descEditions26[0][1].split('/')[0];
+          } else if (finalDesc26.includes('至臻版')) {
+            descCanonical26 = 'Supreme';
+          }
+          let placardCanonical26 = '';
+          if (placardText22) {
+            const placardEditions26 = [...placardText22.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
+            if (placardEditions26.length > 0) {
+              placardCanonical26 = placardEditions26[0][1].split('/')[0];
+            } else if (placardText22.includes('至臻版')) {
+              placardCanonical26 = 'Supreme';
+            }
+          }
+          const nameEdition26 = p.product_name.match(/\b([A-Za-z]+)\s+Edition\b/);
+          if (nameEdition26 || placardCanonical26) {
+            const isDisplay26 = typeof p.display_unit_warning === 'string' &&
+              !!p.display_unit_warning.trim();
+            const effective26 = isDisplay26
+              ? (placardCanonical26 || descCanonical26)
+              : (descCanonical26 || placardCanonical26);
+            let applied26 = null;
+            if (nameEdition26) {
+              if (effective26) {
+                // The fix runs in two steps: first collapse a
+                // DOUBLED edition phrase ("Supreme Edition
+                // Supreme Edition" — variant_promotion appends
+                // a description edition to a name already
+                // carrying a different one, and the mid-chain
+                // sync then rewrites both words to the same
+                // canonical, doubling the phrase), then sync
+                // the surviving edition word to the effective
+                // canonical. Running both unconditionally keeps
+                // the check idempotent: on a correct name both
+                // replaces are no-ops.
+                const fixEdition26 = (s) => {
+                  if (typeof s !== 'string' || !s) return s;
+                  const collapsed26 = s.replace(
+                    /\b[A-Za-z]+\s+Edition(?:\s+[A-Za-z]+\s+Edition\b)+/g,
+                    `${effective26} Edition`);
+                  return collapsed26.replace(
+                    /\b[A-Za-z]+\s+(?=Edition\b)/g, `${effective26} `);
+                };
+                const name26 = fixEdition26(p.product_name);
+                if (name26 !== p.product_name) { p.product_name = name26; applied26 = 'sync'; }
+                if (typeof p.model === 'string' && p.model) {
+                  const model26 = fixEdition26(p.model);
+                  if (model26 !== p.model) { p.model = model26; applied26 = 'sync'; }
+                }
+                if (typeof p.suggested_title === 'string' && p.suggested_title) {
+                  const title26 = fixEdition26(p.suggested_title);
+                  if (title26 !== p.suggested_title) { p.suggested_title = title26; applied26 = 'sync'; }
+                }
+              } else {
+                const stripEdition26 = (s) => {
+                  if (typeof s !== 'string' || !s || !/\b[A-Za-z]+\s+Edition\b/.test(s)) return s;
+                  const stripped26 = tidyText(s
+                    .replace(/\b[A-Za-z]+\s+Edition\b/g, '')
+                    .replace(/\(\s*\)/g, ''));
+                  return stripped26 || s;
+                };
+                const name26 = stripEdition26(p.product_name);
+                if (name26 !== p.product_name) { p.product_name = name26; applied26 = 'strip'; }
+                if (typeof p.model === 'string' && p.model) {
+                  const model26 = stripEdition26(p.model);
+                  if (model26 !== p.model) { p.model = model26; applied26 = 'strip'; }
+                }
+                if (typeof p.suggested_title === 'string' && p.suggested_title) {
+                  const title26 = stripEdition26(p.suggested_title);
+                  if (title26 !== p.suggested_title) { p.suggested_title = title26; applied26 = 'strip'; }
+                }
+              }
+            } else if (placardCanonical26 && !descCanonical26) {
+              const editionPhrase26 = `${placardCanonical26} Edition`;
+              const nameBase26 = p.product_name;
+              const modelBase26 = (typeof p.model === 'string' && p.model) ? p.model : '';
+              p.product_name = `${nameBase26} ${editionPhrase26}`;
+              applied26 = 'restore';
+              if (modelBase26 && !modelBase26.includes(editionPhrase26)) {
+                p.model = `${modelBase26} ${editionPhrase26}`;
+              }
+              if (typeof p.suggested_title === 'string' && p.suggested_title &&
+                  !p.suggested_title.includes(editionPhrase26)) {
+                if (p.suggested_title.includes(nameBase26)) {
+                  p.suggested_title = p.suggested_title.replace(nameBase26, `${nameBase26} ${editionPhrase26}`);
+                } else if (modelBase26 && p.suggested_title.includes(modelBase26)) {
+                  p.suggested_title = p.suggested_title.replace(modelBase26, `${modelBase26} ${editionPhrase26}`);
+                } else {
+                  p.suggested_title = `${p.suggested_title} ${editionPhrase26}`;
+                }
+              }
+            }
+            editionCheck26 = {
+              desc: descCanonical26 || null,
+              placard: placardCanonical26 || null,
+              applied: applied26,
+            };
+            if (applied26) appliedGuards.push('edition_final_check');
+          }
+        }
       }
     }
 
@@ -3380,7 +3694,7 @@ functions.http('analyzeProduct', async (req, res) => {
       photos: jpegs.length,
       totalMs: Date.now() - startedAt,
     }));
-    return res.status(200).json({ ...p, _meta: { model: result.model, attempts: result.attempts, thinking: result.thinking || 'default', guards: appliedGuards, derived_suggested_price: derivedSuggestedPrice } });
+    return res.status(200).json({ ...p, _meta: { model: result.model, attempts: result.attempts, thinking: result.thinking || 'default', guards: appliedGuards, derived_suggested_price: derivedSuggestedPrice, ...(editionCheck26 ? { edition_check: editionCheck26 } : {}) } });
   } catch (e) {
     const category = e instanceof GeminiError ? e.category : 'MODEL_ERROR';
     const status = e instanceof GeminiError && e.status >= 400 ? e.status : 502;
