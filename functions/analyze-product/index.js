@@ -2601,31 +2601,73 @@ functions.http('analyzeProduct', async (req, res) => {
         // description agree, so a second run changes nothing.
         // This guard runs last in the chain so it sees the final
         // name, model and title text.
+        // Round 21 — edition guard v2: the description evidence
+        // is no longer English-only. The placard's Chinese
+        // edition name is evidence too: 至臻版 is Huawei's
+        // Chinese name for the Supreme edition (the model itself
+        // rendered it "Supreme/Deluxe Edition" in round 18), so
+        // when no English edition phrase appears but the
+        // description carries 至臻版, the canonical edition is
+        // "Supreme" (round 20 T3 CRITICAL: name, model and title
+        // asserted "Ultimate Edition" while the description
+        // quoted only the Chinese placard text, and the
+        // English-only guard could not act). And when the name
+        // carries an edition word but the description carries NO
+        // edition evidence at all — no English phrase, no
+        // 至臻版 — the claim is unsupported by the model's own
+        // reading of the photo, so the edition phrase is
+        // stripped from product_name, model and suggested_title,
+        // leaving the base product name; a field the strip would
+        // empty is left untouched. Both new branches are
+        // idempotent for the same reason as the swap.
         if (typeof p.product_name === 'string' && p.product_name &&
             typeof p.short_description === 'string' && p.short_description) {
-          const nameEdition19 = p.product_name.match(/\b([A-Za-z]+)\s+Edition\b/);
-          if (nameEdition19) {
-            const descEditions19 = [...p.short_description.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
-            if (descEditions19.length > 0) {
-              const canonical19 = descEditions19[0][1].split('/')[0];
-              if (nameEdition19[1].toLowerCase() !== canonical19.toLowerCase()) {
-                const syncEdition19 = (s) => (typeof s === 'string' && s
-                  ? s.replace(/\b[A-Za-z]+\s+(?=Edition\b)/g, `${canonical19} `)
+          const nameEdition21 = p.product_name.match(/\b([A-Za-z]+)\s+Edition\b/);
+          if (nameEdition21) {
+            const descEditions21 = [...p.short_description.matchAll(/([A-Z][A-Za-z]+(?:\/[A-Z][A-Za-z]+)?)\s+Edition/g)];
+            let canonical21 = '';
+            if (descEditions21.length > 0) {
+              canonical21 = descEditions21[0][1].split('/')[0];
+            } else if (p.short_description.includes('至臻版')) {
+              canonical21 = 'Supreme';
+            }
+            let editionFired21 = false;
+            if (canonical21) {
+              if (nameEdition21[1].toLowerCase() !== canonical21.toLowerCase()) {
+                const syncEdition21 = (s) => (typeof s === 'string' && s
+                  ? s.replace(/\b[A-Za-z]+\s+(?=Edition\b)/g, `${canonical21} `)
                   : s);
-                let editionFired19 = false;
-                const name19 = syncEdition19(p.product_name);
-                if (name19 !== p.product_name) { p.product_name = name19; editionFired19 = true; }
+                const name21 = syncEdition21(p.product_name);
+                if (name21 !== p.product_name) { p.product_name = name21; editionFired21 = true; }
                 if (typeof p.model === 'string' && p.model) {
-                  const model19 = syncEdition19(p.model);
-                  if (model19 !== p.model) { p.model = model19; editionFired19 = true; }
+                  const model21 = syncEdition21(p.model);
+                  if (model21 !== p.model) { p.model = model21; editionFired21 = true; }
                 }
                 if (typeof p.suggested_title === 'string' && p.suggested_title) {
-                  const title19 = syncEdition19(p.suggested_title);
-                  if (title19 !== p.suggested_title) { p.suggested_title = title19; editionFired19 = true; }
+                  const title21 = syncEdition21(p.suggested_title);
+                  if (title21 !== p.suggested_title) { p.suggested_title = title21; editionFired21 = true; }
                 }
-                if (editionFired19) appliedGuards.push('edition_consistency');
+              }
+            } else {
+              const stripEdition21 = (s) => {
+                if (typeof s !== 'string' || !s || !/\b[A-Za-z]+\s+Edition\b/.test(s)) return s;
+                const stripped21 = tidyText(s
+                  .replace(/\b[A-Za-z]+\s+Edition\b/g, '')
+                  .replace(/\(\s*\)/g, ''));
+                return stripped21 || s;
+              };
+              const name21 = stripEdition21(p.product_name);
+              if (name21 !== p.product_name) { p.product_name = name21; editionFired21 = true; }
+              if (typeof p.model === 'string' && p.model) {
+                const model21 = stripEdition21(p.model);
+                if (model21 !== p.model) { p.model = model21; editionFired21 = true; }
+              }
+              if (typeof p.suggested_title === 'string' && p.suggested_title) {
+                const title21 = stripEdition21(p.suggested_title);
+                if (title21 !== p.suggested_title) { p.suggested_title = title21; editionFired21 = true; }
               }
             }
+            if (editionFired21) appliedGuards.push('edition_consistency');
           }
         }
         // Round 20 guard — unknown-specs dedupe: the canonical
@@ -2644,17 +2686,56 @@ functions.http('analyzeProduct', async (req, res) => {
         // the canonical sentence is absent. This runs after
         // subfamily_unknown_statement, so a canonical sentence
         // that guard appended counts as present.
+        // Round 21 widening: the model also phrases the same
+        // duplicate with "are unknown" endings (round 20 T7:
+        // "...specs are unknown from the photo."; round 20 T8:
+        // "Specifications such as processor, RAM, and storage
+        // are unknown; functionality was not tested."). A
+        // spec-list sentence ending in "are unknown" or "are
+        // unknown from the photo" (spec nouns widened with
+        // specs, screen size and sub-family) is the same
+        // duplicate and comes out. When such a sentence is
+        // compound — the unknown clause joined by "; " to a
+        // distinct second clause — only the unknown clause
+        // comes out; the remainder stays as its own sentence,
+        // first letter capitalized. If the remainder is empty,
+        // the whole sentence comes out.
         if (typeof p.short_description === 'string' && p.short_description) {
           const CANONICAL20 = 'The exact model cannot be determined from the photo.';
           if (p.short_description.includes(CANONICAL20)) {
             const SPEC_NOUN20 = /\b(?:specifications?|processor|ram|storage|memory|chip)\b/i;
+            const SPEC_NOUN21 = /\b(?:specifications?|specs|processor|ram|storage|memory|chip|screen\s+size|sub-?family)\b/i;
             const sentences20 = p.short_description.split(/(?<=[.!?])\s+/);
-            const kept20 = sentences20.filter((s) => !(
-              /\bremains?\s+unknown[.!?]?$/i.test(s.trim()) && SPEC_NOUN20.test(s)));
-            if (kept20.length !== sentences20.length &&
-                kept20.some((s) => s.trim())) {
-              p.short_description = tidyText(kept20.join(' '));
-              appliedGuards.push('unknown_specs_dedupe');
+            const kept21 = [];
+            let dedupeFired21 = false;
+            for (const s of sentences20) {
+              const t = s.trim();
+              if (/\bremains?\s+unknown[.!?]?$/i.test(t) && SPEC_NOUN20.test(s)) {
+                dedupeFired21 = true;
+                continue;
+              }
+              const semi21 = t.indexOf('; ');
+              const head21 = semi21 >= 0 ? t.slice(0, semi21) : t;
+              if (/\bare\s+unknown(?:\s+from\s+the\s+photo)?[.!?]?$/i.test(head21) &&
+                  SPEC_NOUN21.test(head21)) {
+                dedupeFired21 = true;
+                if (semi21 >= 0) {
+                  const rest21 = t.slice(semi21 + 2).trim();
+                  if (rest21) {
+                    const capped21 = rest21.charAt(0).toUpperCase() + rest21.slice(1);
+                    kept21.push(/[.!?]$/.test(capped21) ? capped21 : `${capped21}.`);
+                  }
+                }
+                continue;
+              }
+              kept21.push(s);
+            }
+            if (dedupeFired21 && kept21.some((s) => s.trim())) {
+              const joined21 = tidyText(kept21.join(' '));
+              if (joined21 && joined21 !== p.short_description) {
+                p.short_description = joined21;
+                appliedGuards.push('unknown_specs_dedupe');
+              }
             }
           }
         }
@@ -2706,6 +2787,24 @@ functions.http('analyzeProduct', async (req, res) => {
               p.short_description = tidyText(kept20b.join(' '));
               appliedGuards.push('dangling_sentence_cleanup');
             }
+          }
+        }
+        // Round 21 guard — missing-parts speculation: an entry
+        // that calls an item missing purely because it does not
+        // appear in the photo asserts an absence the photo
+        // cannot prove (round 20 T13: "Additional standard
+        // accessory jars not shown" — nothing established that
+        // more jars were ever part of this unit). An entry
+        // carrying the phrase "not shown" is speculation by
+        // construction and comes out; every other entry is
+        // untouched, and no other missing_parts behaviour
+        // changes.
+        if (Array.isArray(p.missing_parts) && p.missing_parts.length > 0) {
+          const keptParts21 = p.missing_parts.filter(
+            (e) => !(typeof e === 'string' && /not shown/i.test(e)));
+          if (keptParts21.length !== p.missing_parts.length) {
+            p.missing_parts = keptParts21;
+            appliedGuards.push('missing_parts_speculation');
           }
         }
       }
