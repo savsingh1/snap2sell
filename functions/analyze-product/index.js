@@ -3942,6 +3942,71 @@ functions.http('analyzeProduct', async (req, res) => {
             typeof p.short_description === 'string' && p.short_description) {
           const PLUG_MENTION33 = /\b(?:plugs?|power\s+cord|cords?\b(?!\s*(?:wrap|storage|keeper|management|tidy)\b)|outlets?|sockets?|wall\s+switch(?:es)?)\b/i;
           const CAUTION_WORDING33 = /verify|caution|compatib|check the plug|check voltage/i;
+          // Round 37 extension (v2) — buyer-assumption
+          // normalize: the model also writes the plug
+          // caution as an assumption about the reader
+          // (round 36 T2: "...plugged into a European-style
+          // wall socket, so North American buyers should
+          // verify voltage requirements and plug
+          // compatibility."). That wording counts as
+          // caution wording, so the restore branch below
+          // never fires on it, and the assumption ships.
+          // A clause naming a buyer region together with a
+          // verify/check verb is removed — as a trailing
+          // comma-clause (cut from the comma; the
+          // sentence's own terminator stays) or as a
+          // standalone sentence (cut with its terminator)
+          // — and the description is left ending with the
+          // standard neutral caution sentence: appended
+          // when no caution wording survives the removal,
+          // never duplicated when one does (the removal
+          // leaving a "...before use." sentence standing
+          // is exactly that case). A buyer mention with no
+          // verify/check verb is not a caution and is left
+          // alone, as is an already-neutral caution.
+          // Same guard name, same chain position: the
+          // normalization runs first inside this block and
+          // always leaves caution wording in place, so the
+          // restore branch below can never add a second
+          // caution on top of it.
+          const BUYER_CLAUSE37 = /(North American|US|USA|U\.S\.|Canadian|European) buyers?\b[^.]*?\b(?:verify|check)\b[^.]*/i;
+          const STANDARD_CAUTION37 = 'Verify the plug type and voltage compatibility before use.';
+          if (BUYER_CLAUSE37.test(p.short_description)) {
+            let desc37 = p.short_description;
+            for (let iter37 = 0; iter37 < 3; iter37++) {
+              const m37 = desc37.match(BUYER_CLAUSE37);
+              if (!m37) break;
+              const start37 = m37.index;
+              const end37 = start37 + m37[0].length;
+              const before37 = desc37.slice(0, start37);
+              const after37 = desc37.slice(end37);
+              const boundary37 = Math.max(
+                before37.lastIndexOf('. '), before37.lastIndexOf('! '),
+                before37.lastIndexOf('? '));
+              const sentenceStart37 = boundary37 >= 0 ? boundary37 + 2 : 0;
+              const comma37 = before37.lastIndexOf(',');
+              if (comma37 >= sentenceStart37) {
+                desc37 = before37.slice(0, comma37) + after37;
+              } else {
+                let cutEnd37 = end37;
+                if (/^[.!?]/.test(after37)) {
+                  cutEnd37 += 1;
+                  if (desc37[cutEnd37] === ' ') cutEnd37 += 1;
+                }
+                desc37 = desc37.slice(0, start37) + desc37.slice(cutEnd37);
+              }
+            }
+            desc37 = desc37.replace(/\s+/g, ' ')
+              .replace(/\s+([.!?,])/g, '$1').trim();
+            if (desc37 && !/[.!?]$/.test(desc37)) desc37 += '.';
+            if (!CAUTION_WORDING33.test(desc37)) {
+              desc37 = desc37 ? `${desc37} ${STANDARD_CAUTION37}` : STANDARD_CAUTION37;
+            }
+            if (desc37 !== p.short_description) {
+              p.short_description = desc37;
+              appliedGuards.push('plug_caution_restore');
+            }
+          }
           if (PLUG_MENTION33.test(p.short_description) &&
               !CAUTION_WORDING33.test(p.short_description)) {
             const descTrim33 = p.short_description.trim();
@@ -4661,34 +4726,86 @@ functions.http('analyzeProduct', async (req, res) => {
         // description_facts_repair (nothing later in the
         // chain rewrites recommended_photos), before
         // edition_final_check.
+        // Round 37 extensions: (1) a third signature, vin
+        // (a vin or vehicle identification word), deduped
+        // the same keep-first way (round 36 T5 asked for
+        // the VIN plate and then the VIN sticker on the
+        // door jamb). (2) rating_plate merges by purpose
+        // instead of plain keep-first: plain keep-first
+        // lost data points the dropped duplicate carried
+        // (round 36 T13 grading: the kept ask named the
+        // model number and wattage but not the voltage the
+        // dropped one named). When two or more entries
+        // match rating_plate, the data points named across
+        // ALL of them — model number (a model or serial
+        // word), voltage, wattage — are collected, the
+        // FIRST matching entry is replaced with the
+        // canonical merged ask naming every point found,
+        // and the other matching entries are dropped. If
+        // no duplicate names any data point, the first
+        // entry is kept unchanged and the rest dropped
+        // (the round 36 behaviour). Exactly one matching
+        // entry is never rewritten. The merged ask is
+        // itself a single rating_plate entry, so a re-feed
+        // changes nothing.
         {
           if (p.recognized && Array.isArray(p.recommended_photos) &&
               p.recommended_photos.length > 1) {
-            const SIGS36 = [
-              (e36) => /(rating|specifications?|model)/i.test(e36) &&
-                /(plate|label|sticker)/i.test(e36),
-              (e36) => /(odometer|mileage)/i.test(e36),
+            const RATING_PLATE37 = (e37) =>
+              /(rating|specifications?|model)/i.test(e37) &&
+              /(plate|label|sticker)/i.test(e37);
+            const SIGS37 = [
+              RATING_PLATE37,
+              (e37) => /(odometer|mileage)/i.test(e37),
+              (e37) => /(\bvin\b|vehicle identification)/i.test(e37),
             ];
-            const seen36 = new Set();
-            const keptPhotos36 = [];
-            let dropped36 = false;
-            for (const entry36 of p.recommended_photos) {
-              if (typeof entry36 !== 'string') {
-                keptPhotos36.push(entry36);
+            const ratingIdx37 = [];
+            p.recommended_photos.forEach((entry37, i37) => {
+              if (typeof entry37 === 'string' && RATING_PLATE37(entry37)) {
+                ratingIdx37.push(i37);
+              }
+            });
+            let merged37 = null;
+            if (ratingIdx37.length >= 2) {
+              const joined37 = ratingIdx37
+                .map((i37) => p.recommended_photos[i37]).join(' ');
+              const points37 = [];
+              if (/(model|serial)/i.test(joined37)) points37.push('model number');
+              if (/voltage/i.test(joined37)) points37.push('voltage');
+              if (/wattage/i.test(joined37)) points37.push('wattage');
+              if (points37.length) {
+                const list37 = points37.length === 1
+                  ? points37[0]
+                  : `${points37.slice(0, -1).join(', ')} and ${points37[points37.length - 1]}`;
+                merged37 = `Take a photo of the rating label or plate showing the exact ${list37}.`;
+              }
+            }
+            const seen37 = new Set();
+            const keptPhotos37 = [];
+            let dropped37 = false;
+            let replaced37 = false;
+            for (const entry37 of p.recommended_photos) {
+              if (typeof entry37 !== 'string') {
+                keptPhotos37.push(entry37);
                 continue;
               }
-              let sig36 = -1;
-              for (let k36 = 0; k36 < SIGS36.length; k36++) {
-                if (SIGS36[k36](entry36)) { sig36 = k36; break; }
+              let sig37 = -1;
+              for (let k37 = 0; k37 < SIGS37.length; k37++) {
+                if (SIGS37[k37](entry37)) { sig37 = k37; break; }
               }
-              if (sig36 >= 0) {
-                if (seen36.has(sig36)) { dropped36 = true; continue; }
-                seen36.add(sig36);
+              if (sig37 >= 0) {
+                if (seen37.has(sig37)) { dropped37 = true; continue; }
+                seen37.add(sig37);
+                if (sig37 === 0 && merged37 !== null) {
+                  if (merged37 !== entry37) replaced37 = true;
+                  keptPhotos37.push(merged37);
+                  continue;
+                }
               }
-              keptPhotos36.push(entry36);
+              keptPhotos37.push(entry37);
             }
-            if (dropped36) {
-              p.recommended_photos = keptPhotos36;
+            if (dropped37 || replaced37) {
+              p.recommended_photos = keptPhotos37;
               appliedGuards.push('recommended_photos_dedupe');
             }
           }
