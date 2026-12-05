@@ -1,21 +1,33 @@
 # Store Billing (Google Play now, Apple later)
 
-Snap2Sell has store-billing **plumbing** built in, but it is **switched
-off**. No paid tier exists yet: no prices and no product shape have
-been decided. One gate is built on the plumbing — the freemium
-listing quota (see "Freemium quota" below) — and it is exactly as
-inert as the rest of billing until products are configured. This
-document is the owner's checklist for turning it on later, plus a
-record of the decisions that are still open.
+Snap2Sell's paid tier is **decided** (Sav, Dec 3, 2026 — see the
+freemium spec, snap2sell-freemium-spec-2026-12-03.md):
+
+- **Free:** 2 finalized listings per calendar month.
+- **Premium:** $4.99 CAD/month subscription, product id
+  `premium_monthly`, unlimited listings (plus pricing features,
+  cross-posting, and later auto-relisting as they are built).
+- **Receipt verification:** built. The verifyPurchase Cloud Function
+  (`functions/verify-purchase/`) checks purchase tokens with the
+  Google Play Developer API, and the app's `BackendPurchaseVerifier`
+  lifts the premium gate only on the server's verified answer.
+- **Still not live:** the subscription product has not been created
+  in Play Console yet, the verification function has not been
+  deployed yet, and no configured build has been shipped. Until all
+  three happen, the default build remains exactly the free app and
+  nothing sells. The ordered go-live checklist lives in the paid
+  upgrade package (paid-upgrade-package/README.md in the business
+  documents).
 
 ## How it works today
 
 - Code: `lib/services/billing_config.dart` (config parsing),
   `lib/services/billing_service.dart` (the billing layer + seams),
-  `lib/services/in_app_purchase_gateway.dart` (the only file that
-  talks to the `in_app_purchase` plugin), `lib/screens/premium_screen.dart`
-  (the paywall surface), wired into `AppState`
-  (`lib/providers/app_state.dart`).
+  `lib/services/backend_purchase_verifier.dart` (server verification
+  client), `lib/services/in_app_purchase_gateway.dart` (the only file
+  that talks to the `in_app_purchase` plugin),
+  `lib/screens/premium_screen.dart` (the paywall surface), wired into
+  `AppState` (`lib/providers/app_state.dart`).
 - With no build-time configuration (the default), billing is fully
   inert:
   - `BillingService.initialise()` settles into a `notConfigured` state
@@ -38,8 +50,10 @@ record of the decisions that are still open.
 Product ids are injected at build time — they are never hardcoded:
 
 ```sh
-flutter run \
-  --dart-define=SNAP2SELL_PRODUCT_IDS=PRODUCT_ID_1:subscription,PRODUCT_ID_2:nonConsumable \
+flutter build appbundle \
+  --dart-define=SNAP2SELL_PRODUCT_IDS=premium_monthly:subscription \
+  --dart-define=PURCHASE_VERIFY_URL=https://... (the deployed
+      verifyPurchase function URL) \
   --dart-define=AI_BACKEND_URL=... (etc.)
 ```
 
@@ -62,52 +76,71 @@ console **exactly**. Ids the store does not know are reported on the
 premium screen as products that could not be loaded — they are never
 silently treated as purchasable.
 
+**A configured build must also carry `PURCHASE_VERIFY_URL`.** With
+product ids set but no verify URL, `BillingService.fromAppConfig`
+falls back to the placeholder verifier: purchases record as owned on
+the device, but `hasVerifiedEntitlement` stays false and the premium
+gate never lifts. That state is honest but not sellable — do not ship
+it to production.
+
 ## What must be created in Play Console first
 
-Before a configured build can sell anything, the owner must, in the
-Google Play Console for Snap2Sell:
+Before a configured build can sell anything, in the Google Play
+Console for Snap2Sell:
 
-1. **One-time products** (Monetize → Products → One-time products) for
-   every `nonConsumable` and `consumable` id: create the product id,
-   set its price, and activate it.
-2. **Subscriptions** (Monetize → Products → Subscriptions) for every
-   `subscription` id: create the subscription id, add at least one
-   base plan (billing period, price, renewal), and activate both.
+1. **The subscription** (Monetize → Products → Subscriptions): create
+   `premium_monthly`, add the base plan `monthly` at $4.99 CAD/month,
+   and activate both. (Play-default grace period 3 days and account
+   hold 30 days, per the paid upgrade package.)
+2. **A payments profile** for the developer account, if none exists
+   (business banking and tax details — an owner step).
 3. **A build uploaded** to at least an internal testing track — store
    products only resolve for builds from Play tracks, not sideloaded
    APKs.
 4. **License testers** (Settings → License testing): add the Google
    accounts that will test purchases so test buys are free and
    refundable during development.
+5. **Service-account access for verification:** grant the verify
+   function's service account access to the Snap2Sell app (Users and
+   permissions) with at least "View financial data, orders, and
+   cancellation survey responses" — without it the Play Developer API
+   answers 403 and no purchase can verify (see "Receipt verification"
+   below).
 
-The same ids must later be mirrored in App Store Connect (in-app
-purchases / auto-renewable subscriptions) before an iOS build is
-configured with them; the app-side code is shared, only the console
-setup is per-store.
+The same product id must later be mirrored in App Store Connect
+(auto-renewable subscription) before an iOS build is configured with
+it; the app-side code is shared, only the console setup is per-store.
 
-## Owner decisions still needed (NOT decided — do not guess)
+## Owner decisions
 
-1. **Price(s).** What does the paid tier cost, in which currency
-   anchor? Prices live in the store consoles, not the app, but the
-   owner must choose them.
-2. **Product shape.** Subscription, one-time, or both? Consumables at
-   all? This decides which product kinds get created and configured.
-3. **What the paid tier unlocks.** Decided in part: starting a new
-   listing beyond the free monthly allowance (the freemium quota
-   below) routes to the premium screen. Any further gate must also
-   use `BillingService.hasVerifiedEntitlement`, never the client-side
-   ownership record (see below).
-4. **Verification backend.** Whether/when to build the receipt
-   verification endpoint described below. A real paid tier should not
-   ship without it.
-5. **Apple timing.** When to mirror the products in App Store Connect.
+Decided (Sav, Dec 3, 2026):
+
+1. **Price.** Premium is $4.99 CAD/month. The price lives in Play
+   Console, not the app; the app displays whatever the store returns.
+2. **Product shape.** One subscription, `premium_monthly`. No
+   one-time products, no consumables.
+3. **What the paid tier unlocks.** Unlimited listings (the freemium
+   quota gate below), plus pricing features, cross-posting, and later
+   auto-relisting. Every gate uses
+   `BillingService.hasVerifiedEntitlement`, never the client-side
+   ownership record.
+4. **Verification backend.** Built (Option A of the receipt
+   verification plan: Play Developer API inside our own Cloud
+   Function). See "Receipt verification" below.
+
+Still open (Sav's call):
+
+5. **Free trial.** Whether `premium_monthly` launches with a free
+   trial (the package recommendation is no trial at launch).
+6. **Apple timing.** When to mirror the product in App Store Connect
+   and build the App Store Server API mirror of the verifier.
 
 ## Freemium quota
 
 Per the freemium spec (snap2sell-freemium-spec-2026-12-03.md), a free
 user may finalize **2 listings per calendar month**; premium is
 unlimited. The implementation (`lib/services/freemium_quota.dart`,
-wired into `AppState`) follows this document's rules exactly:
+wired into `AppState`) follows these rules exactly:
 
 - **Config-gated like billing.** The quota is enforced only when
   product ids are configured (the same condition that makes the
@@ -125,27 +158,36 @@ wired into `AppState`) follows this document's rules exactly:
 - **The gate.** At the cap, starting a new listing routes to the
   premium screen instead of the capture flow. Existing drafts stay
   fully viewable, editable, and deletable; no other feature is gated.
-  The gate lifts only on `hasVerifiedEntitlement` — with the shipped
-  placeholder verifier that stays false, so a configured build must
-  not be treated as a live paid tier until the verification backend
-  exists (owner decision 4 above).
+  The gate lifts only on `hasVerifiedEntitlement` — which, since the
+  verification backend was built, means only on the verifyPurchase
+  function's verified answer. A configured build without a deployed
+  verification backend (or without `PURCHASE_VERIFY_URL`) must not be
+  treated as a live paid tier.
 - **The number.** The allowance lives in one constant,
   `FreemiumQuota.freeListingsPerMonth`. No price, product id, or tier
-  name is hardcoded anywhere; the premium screen's prices still come
-  from the store.
+  name is hardcoded anywhere in the gate logic; the premium screen's
+  prices still come from the store.
 
-## Receipt verification — the seam, and its current honest state
+## Receipt verification — how it works now
 
 Client-side purchase records are **not proof of payment** (stores can
 be spoofed on rooted/jailbroken devices). The billing layer therefore
 separates *owning* from *verified*:
 
 - `PurchaseVerifier` (`lib/services/billing_service.dart`) is the
-  interface a verification backend plugs into: it receives the
-  purchase plus its store verification token (`StorePurchase
-  .verificationData`) and answers verified / unverified.
-- The shipped implementation, `UnverifiedPurchaseVerifier`, **verifies
-  nothing**. Purchases are recorded as owned on the device
+  interface: it receives the purchase plus its store verification
+  token (`StorePurchase.verificationData` — on Android, the Play
+  purchase token) and answers verified / unverified.
+- The production implementation, `BackendPurchaseVerifier`
+  (`lib/services/backend_purchase_verifier.dart`), POSTs
+  `{ productId, purchaseToken }` with the `x-app-secret` header to the
+  verifyPurchase Cloud Function and maps the reply. It fails closed:
+  network errors, timeouts, non-200 replies, and malformed bodies all
+  answer unverified; it never throws and never verifies on its own
+  say-so.
+- The fallback, `UnverifiedPurchaseVerifier`, **verifies nothing**. It
+  is used only when `PURCHASE_VERIFY_URL` is not configured.
+  Purchases are recorded as owned on the device
   (`AppState.hasPremiumEntitlement`), the premium screen says plainly
   that the purchase "is not treated as confirmed", and
   `BillingService.hasVerifiedEntitlement` stays `false`.
@@ -155,25 +197,41 @@ separates *owning* from *verified*:
   bookkeeping — it is **not** verification, and the code says so at
   the call site.
 
-To make verification real, a future backend step must:
+The server side (`functions/verify-purchase/`):
 
-1. Add a Snap2Sell backend endpoint that accepts the store token.
-2. Validate it server-side: Google Play Developer API
-   (`purchases.products` / `purchases.subscriptionsv2`) for Android,
-   Apple App Store Server API for iOS.
-3. Implement `PurchaseVerifier` to call that endpoint and return
-   `PurchaseVerification.verified()` only on the server's say-so.
-4. Only then gate any paid feature — on `hasVerifiedEntitlement`.
+- Authenticates the app with the same `x-app-secret` /
+  `APP_API_SECRET` pattern as the analysis backend (the secret is
+  mounted from Secret Manager; the endpoint fails closed when it is
+  unset).
+- Calls the Play Developer API
+  (`purchases.subscriptionsv2.get` for package
+  `ca.zoomindustries.snap2sell`) using a service account granted
+  access to the app in Play Console. Recommended setup: run the
+  function AS that service account (Application Default Credentials,
+  no key file). A key JSON can instead be mounted from Secret Manager
+  as `PLAY_SERVICE_ACCOUNT_KEY`.
+- Answers verified only while the subscription entitles the user:
+  state ACTIVE or IN_GRACE_PERIOD, or CANCELED with paid time still
+  remaining. ON_HOLD, EXPIRED, PAUSED, pending, unknown states, a
+  token Google has never seen, and a token for a different product
+  all answer unverified.
+- Stateless: the token is used for the one API call and never stored
+  or logged. Logs carry metadata only (product id, state, verdict).
 
 ## Testing the plumbing
 
-- Unit tests (`test/billing_service_test.dart`) run entirely against a
-  fake gateway: config parsing, the gateway-never-touched
-  not-configured state, the purchase lifecycle (pending → purchased /
-  error / canceled, restore), and the verifier seam. No real store
-  calls in tests, ever.
+- Unit tests run entirely against fakes: `test/billing_service_test.dart`
+  (config parsing, the gateway-never-touched not-configured state,
+  the purchase lifecycle, the verifier seam) and
+  `test/purchase_verifier_test.dart` (the backend verifier's request
+  shape and fail-closed mapping, plus BillingService gate behaviour
+  on verified / unverified / server-error answers). No real store or
+  network calls in tests, ever.
 - The premium screen has a golden (`test/goldens/premium.png`) rendered
   against a fake store gateway.
 - End-to-end store testing requires the Play Console steps above plus
   a license-tester account and a build that carries the real
-  `SNAP2SELL_PRODUCT_IDS` dart-define.
+  `SNAP2SELL_PRODUCT_IDS` and `PURCHASE_VERIFY_URL` dart-defines:
+  buy, verify, gate lifts; cancel, let it expire, gate closes;
+  restore, gate lifts again. All three states must pass on the
+  internal track before the configured build is promoted.
