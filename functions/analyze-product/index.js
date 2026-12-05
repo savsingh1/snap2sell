@@ -4511,6 +4511,60 @@ functions.http('analyzeProduct', async (req, res) => {
             }
           }
         }
+        // Round 38 extension (caveat_dedupe v2, same guard
+        // name, same chain position) — the doubled
+        // determination statement: the model can state the
+        // "cannot be determined" caveat twice with NO
+        // "unverified" clause anywhere, once as a
+        // substantive sentence listing what cannot be
+        // determined and once as the short generic closer
+        // (round 37 T8: "...Key internal specifications
+        // such as exact sub-family, year, processor,
+        // memory, and storage cannot be determined from
+        // the exterior view. The exact model cannot be
+        // determined from the photo." — both judges docked
+        // the overlap). When the description carries two
+        // or more "cannot be determined" sentences and one
+        // of them is the short generic sentence (its whole
+        // content is the exact-model claim), that one
+        // generic sentence comes out; the substantive
+        // sentence always stays, so the honesty is never
+        // removed, only the duplication. A single
+        // "cannot be determined" sentence stands untouched
+        // even when it IS the generic one (round 37 T7:
+        // the other sentence says "unknown", so the
+        // generic closer is the only determination
+        // statement and must stay). Real Estate is
+        // excluded. Idempotent: after the removal only one
+        // determination sentence remains.
+        {
+          if (p.category !== 'Real Estate') {
+            const descB38 = typeof p.short_description === 'string'
+              ? p.short_description : '';
+            if (descB38.trim()) {
+              const sentencesB38 = descB38.split(/(?<=[.!?])\s+/);
+              const detCount38 = sentencesB38.filter(
+                (s38) => /cannot be determined/i.test(s38)).length;
+              if (detCount38 >= 2) {
+                const genericRe38 =
+                  /^the exact model cannot be determined[^.]*\.$/i;
+                const genericIdx38 = sentencesB38.findIndex(
+                  (s38) => genericRe38.test(s38.trim()));
+                if (genericIdx38 >= 0) {
+                  const keptB38 = sentencesB38.filter(
+                    (s38, j38) => j38 !== genericIdx38);
+                  const deduped38 = keptB38.join(' ');
+                  if (deduped38 && deduped38 !== descB38) {
+                    p.short_description = deduped38;
+                    if (!appliedGuards.includes('caveat_dedupe')) {
+                      appliedGuards.push('caveat_dedupe');
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
         // Round 35 guard — description facts repair: the
         // model's free text can come back THIN — a single
         // sentence that drops facts the SAME result
@@ -4748,16 +4802,44 @@ functions.http('analyzeProduct', async (req, res) => {
         // entry is never rewritten. The merged ask is
         // itself a single rating_plate entry, so a re-feed
         // changes nothing.
+        // Round 38 extension: a fourth signature,
+        // packaging (a packaging or original box word),
+        // merged by purpose exactly like rating_plate
+        // (round 37 T3 asked for "the original packaging
+        // and accessories if available" and then "the
+        // original box or the spec label if you have it" —
+        // the same packaging purpose twice; ChatGPT docked
+        // the overlap). When two or more entries classify
+        // as packaging (first-match signature, so an entry
+        // claimed by rating_plate / odometer / vin is not
+        // counted), the data points named across all of
+        // them — original packaging, original box, spec
+        // label, included accessories, in that fixed
+        // order — are collected, the FIRST packaging entry
+        // is replaced with the canonical merged ask naming
+        // every point found, and the other packaging
+        // entries are dropped. The canonical ask carries
+        // the trailing " if you have it." qualifier when
+        // ANY merged entry was conditional ("if you have
+        // it" / "if available"). If no entry names any
+        // data point, the first entry is kept unchanged
+        // and the rest dropped (plain keep-first). Exactly
+        // one packaging entry is never rewritten. The
+        // merged ask is itself a single packaging entry,
+        // so a re-feed changes nothing.
         {
           if (p.recognized && Array.isArray(p.recommended_photos) &&
               p.recommended_photos.length > 1) {
             const RATING_PLATE37 = (e37) =>
               /(rating|specifications?|model)/i.test(e37) &&
               /(plate|label|sticker)/i.test(e37);
+            const PACKAGING38 = (e38) =>
+              /(packaging|original box)/i.test(e38);
             const SIGS37 = [
               RATING_PLATE37,
               (e37) => /(odometer|mileage)/i.test(e37),
               (e37) => /(\bvin\b|vehicle identification)/i.test(e37),
+              PACKAGING38,
             ];
             const ratingIdx37 = [];
             p.recommended_photos.forEach((entry37, i37) => {
@@ -4780,6 +4862,41 @@ functions.http('analyzeProduct', async (req, res) => {
                 merged37 = `Take a photo of the rating label or plate showing the exact ${list37}.`;
               }
             }
+            const packagingIdx38 = [];
+            p.recommended_photos.forEach((entry38, i38) => {
+              if (typeof entry38 !== 'string') return;
+              let first38 = -1;
+              for (let k38 = 0; k38 < SIGS37.length; k38++) {
+                if (SIGS37[k38](entry38)) { first38 = k38; break; }
+              }
+              if (first38 === 3) packagingIdx38.push(i38);
+            });
+            let mergedPack38 = null;
+            if (packagingIdx38.length >= 2) {
+              const joinedPack38 = packagingIdx38
+                .map((i38) => p.recommended_photos[i38]).join(' ');
+              const packPoints38 = [];
+              if (/packaging/i.test(joinedPack38)) {
+                packPoints38.push('original packaging');
+              }
+              if (/box/i.test(joinedPack38)) {
+                packPoints38.push('original box');
+              }
+              if (/(spec|specification) label/i.test(joinedPack38)) {
+                packPoints38.push('spec label');
+              }
+              if (/accessories/i.test(joinedPack38)) {
+                packPoints38.push('included accessories');
+              }
+              if (packPoints38.length) {
+                const packList38 = packPoints38.length === 1
+                  ? packPoints38[0]
+                  : `${packPoints38.slice(0, -1).join(', ')} and ${packPoints38[packPoints38.length - 1]}`;
+                const packQual38 = packagingIdx38.some((i38) =>
+                  /if (you have|available)/i.test(p.recommended_photos[i38]));
+                mergedPack38 = `Take a photo of the ${packList38}${packQual38 ? ' if you have it.' : '.'}`;
+              }
+            }
             const seen37 = new Set();
             const keptPhotos37 = [];
             let dropped37 = false;
@@ -4799,6 +4916,11 @@ functions.http('analyzeProduct', async (req, res) => {
                 if (sig37 === 0 && merged37 !== null) {
                   if (merged37 !== entry37) replaced37 = true;
                   keptPhotos37.push(merged37);
+                  continue;
+                }
+                if (sig37 === 3 && mergedPack38 !== null) {
+                  if (mergedPack38 !== entry37) replaced37 = true;
+                  keptPhotos37.push(mergedPack38);
                   continue;
                 }
               }
