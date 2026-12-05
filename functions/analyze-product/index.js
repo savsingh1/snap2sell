@@ -3942,6 +3942,80 @@ functions.http('analyzeProduct', async (req, res) => {
             typeof p.short_description === 'string' && p.short_description) {
           const PLUG_MENTION33 = /\b(?:plugs?|power\s+cord|cords?\b(?!\s*(?:wrap|storage|keeper|management|tidy)\b)|outlets?|sockets?|wall\s+switch(?:es)?)\b/i;
           const CAUTION_WORDING33 = /verify|caution|compatib|check the plug|check voltage/i;
+          // Round 39 extension (v3) — compatibility
+          // assertion strip: the model can ASSERT
+          // electrical compatibility from appearance
+          // (round 38 T13: "Visible Indian-style power
+          // switches and plug indicate regional
+          // compatibility."). That sentence is worse than
+          // a missing caution — it tells the buyer the
+          // appliance suits their region on no evidence —
+          // and it also disarmed this guard: its word
+          // "compatibility" matched CAUTION_WORDING33, so
+          // the restore branch below read caution as
+          // already present and appended nothing, and
+          // with no caution in the text the upstream
+          // rating ask lost its voltage points too
+          // (ChatGPT round 38 CRITICAL). The strip runs
+          // FIRST inside this block, before the buyer
+          // normalize and before every caution test, so
+          // all of them judge the post-strip text and an
+          // assertion can never again masquerade as a
+          // caution. A sentence is an assertion when it
+          // carries a compatibility word AND an assertion
+          // shape: an indicate / suggest / imply /
+          // confirm verb anywhere in it, a show...
+          // compatibility span, a compatibility...verb
+          // span, the phrase "regional compatibility",
+          // or a compatible-for/with-a-region phrase. The
+          // standard cautions are safe — verify wording,
+          // no assertion shape — as are instruction
+          // sentences ("Check the rating label for
+          // voltage compatibility before use."). The
+          // whole sentence comes out and the spacing is
+          // tidied. When a stripped sentence mentioned a
+          // plug, an outlet or a switch, the mention is
+          // REMEMBERED for the restore branch below: the
+          // plug stood in the output's own text (and in
+          // the photo — the mixer stands at a
+          // switchboard), so the standard caution's
+          // plug-visibility claim keeps its in-output
+          // support even though the sentence that carried
+          // it is gone; without the memory the strip
+          // would trade the critical for the round 33
+          // defect (a plug-context description with no
+          // caution at all). Idempotent: the fixed text
+          // carries no assertion for a re-feed to strip.
+          let strippedPlugMention39 = false;
+          {
+            const ASSERT_SHAPE39 = (s39) =>
+              /indicat|suggest|imply|implie|confirm/i.test(s39) ||
+              /show(?:s|ing)?\b[^.]*compatib/i.test(s39) ||
+              /compatib[^.]*\b(?:indicat|suggest|imply|confirm)/i.test(s39) ||
+              /regional compatibility/i.test(s39) ||
+              /compatib\w* (?:for|with) (?:the )?(?:local|regional|domestic)/i.test(s39);
+            const sentences39 = p.short_description.split(/(?<=[.!?])\s+/);
+            const kept39 = [];
+            let stripped39 = false;
+            for (const s39 of sentences39) {
+              if (/compatib/i.test(s39) && ASSERT_SHAPE39(s39)) {
+                stripped39 = true;
+                if (PLUG_MENTION33.test(s39)) strippedPlugMention39 = true;
+                continue;
+              }
+              kept39.push(s39);
+            }
+            if (stripped39) {
+              const cleaned39 = kept39.join(' ')
+                .replace(/\s+/g, ' ')
+                .replace(/\s+([.!?])/g, '$1')
+                .trim();
+              if (cleaned39 !== p.short_description) {
+                p.short_description = cleaned39;
+                appliedGuards.push('plug_caution_restore');
+              }
+            }
+          }
           // Round 37 extension (v2) — buyer-assumption
           // normalize: the model also writes the plug
           // caution as an assumption about the reader
@@ -4007,11 +4081,21 @@ functions.http('analyzeProduct', async (req, res) => {
               appliedGuards.push('plug_caution_restore');
             }
           }
-          if (PLUG_MENTION33.test(p.short_description) &&
+          if ((PLUG_MENTION33.test(p.short_description) ||
+                strippedPlugMention39) &&
               !CAUTION_WORDING33.test(p.short_description)) {
             const descTrim33 = p.short_description.trim();
-            const sep33 = /[.!?]$/.test(descTrim33) ? ' ' : '. ';
-            p.short_description = `${descTrim33}${sep33}A plug is visible in the photo; verify the plug type and voltage compatibility before use.`;
+            // Round 39: the strip above can in principle
+            // remove the description's only sentence (a
+            // description that was nothing but the
+            // assertion); the caution then stands alone
+            // instead of landing behind a stray separator.
+            if (!descTrim33) {
+              p.short_description = 'A plug is visible in the photo; verify the plug type and voltage compatibility before use.';
+            } else {
+              const sep33 = /[.!?]$/.test(descTrim33) ? ' ' : '. ';
+              p.short_description = `${descTrim33}${sep33}A plug is visible in the photo; verify the plug type and voltage compatibility before use.`;
+            }
             appliedGuards.push('plug_caution_restore');
           }
         }
@@ -4631,7 +4715,59 @@ functions.http('analyzeProduct', async (req, res) => {
               !appliedGuards.includes('description_fallback')) {
             const periodCount35 = (descA35.match(/\.(?=\s|$)/g) || []).length;
             const thin35 = periodCount35 <= 1 || descA35.trim().length < 110;
-            if (thin35) {
+            // Round 39 extension — the mismatch route: a
+            // multi-photo result whose description is the
+            // mismatch opener plus ONE caveat sentence is
+            // not "thin" by the measures above (round 38
+            // T8: two sentences, ~150 characters), yet it
+            // carries no product fact at all — after
+            // caveat_dedupe v2 removed the doubled generic
+            // sentence, the text never named the item
+            // (Claude round 38: name the item in the
+            // description). When the output carries a
+            // photo_mismatch_warning (or the description
+            // opens with the mismatch opener) and the
+            // remainder after the opener is a single
+            // caveat sentence, the description counts as
+            // thin for the NAME-APPEND clause ONLY: the
+            // accessories and colour clauses below stay
+            // gated on the original thinness, so the only
+            // sentence this route can add is the v2 name
+            // sentence, built from the output's own name
+            // and colour fields. The route deliberately
+            // does not re-test name containment: the name
+            // clause's own containment test (full and
+            // core name) already refuses to append a name
+            // the text carries, so a remainder that names
+            // the product (round 37 T8) is untouched
+            // either way; a remainder with a real fact
+            // sentence fails the caveat test and is
+            // untouched. Idempotent: the appended sentence
+            // names the product, so a re-feed's remainder
+            // is no longer a lone caveat.
+            let mismatchThin39 = false;
+            if (!thin35) {
+              const hasMismatch39 =
+                (typeof p.photo_mismatch_warning === 'string' &&
+                  !!p.photo_mismatch_warning.trim()) ||
+                /^the photos show two different units\./i
+                  .test(descA35.trim());
+              if (hasMismatch39) {
+                const sentences39 = descA35.trim()
+                  .split(/(?<=[.!?])\s+/);
+                if (sentences39.length >= 2 &&
+                    /^the photos show two different units\./i
+                      .test(sentences39[0].trim())) {
+                  const rest39 = sentences39.slice(1);
+                  if (rest39.length === 1 &&
+                      /cannot be determined|unknown without|not (?:visible|legible)/i
+                        .test(rest39[0])) {
+                    mismatchThin39 = true;
+                  }
+                }
+              }
+            }
+            if (thin35 || mismatchThin39) {
               const presentIn35 = (phrase35) => new RegExp(
                 `(^|[^A-Za-z])${phrase35.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z]|$)`, 'i')
                 .test(descA35);
@@ -4643,14 +4779,14 @@ functions.http('analyzeProduct', async (req, res) => {
                       !NONE_LIKE35.test(x.trim()))
                     .map((x) => x.trim())
                 : [];
-              if (acc35.length >= 1 && acc35.length <= 3 &&
+              if (thin35 && acc35.length >= 1 && acc35.length <= 3 &&
                   !acc35.some((a35) => presentIn35(a35))) {
                 const list35 = acc35.length === 1 ? acc35[0]
                   : acc35.length === 2 ? `${acc35[0]} and ${acc35[1]}`
                   : `${acc35[0]}, ${acc35[1]} and ${acc35[2]}`;
                 appended35.push(`Includes ${list35}.`);
               }
-              if (appended35.length < 2 &&
+              if (thin35 && appended35.length < 2 &&
                   typeof p.color === 'string' && p.color.trim()) {
                 const colourVals35 = p.color.split(',')
                   .map((s) => s.trim()).filter(Boolean);
@@ -4929,6 +5065,75 @@ functions.http('analyzeProduct', async (req, res) => {
             if (dropped37 || replaced37) {
               p.recommended_photos = keptPhotos37;
               appliedGuards.push('recommended_photos_dedupe');
+            }
+          }
+        }
+        // Round 39 extension — single rating-ask voltage
+        // completion (same guard name, immediately after
+        // the dedupe block, so it judges the post-dedupe
+        // list and the post-plug_caution_restore-v3
+        // description): the round 37 merge rewrites a
+        // rating ask only when a duplicate exists to
+        // merge with, so a LONE rating ask that names no
+        // voltage kept whatever points the model happened
+        // to write — and when the caution was missing the
+        // upstream rating_plate_prompt append never fired
+        // either (round 38 T13: the only rating ask was
+        // "the model-number sticker on the bottom or back
+        // of the base", no voltage, no wattage; ChatGPT
+        // counted the lost verification points in the
+        // CRITICAL). When the output is a recognized
+        // Appliances result whose description carries a
+        // neutral caution (any of the three standard
+        // forms — they share the "plug type and voltage
+        // compatibility before use" wording), exactly
+        // ONE entry matches the rating_plate signature,
+        // and that entry names no voltage, the entry is
+        // rewritten to the round 37 canonical form with
+        // its own detected points unioned with voltage
+        // and wattage, in the fixed order model number,
+        // voltage, wattage. An entry already naming
+        // voltage is untouched (so the canonical merged
+        // ask and every voltage-bearing ask stand, and a
+        // re-feed changes nothing); two or more rating
+        // entries keep the merge behaviour above; no
+        // caution in the description, no completion;
+        // other categories, no completion.
+        {
+          if (p.recognized && p.category === 'Appliances' &&
+              Array.isArray(p.recommended_photos) &&
+              p.recommended_photos.length >= 1 &&
+              typeof p.short_description === 'string' &&
+              /plug type and voltage compatibility before use/i
+                .test(p.short_description)) {
+            const RATING39 = (e39) =>
+              /(rating|specifications?|model)/i.test(e39) &&
+              /(plate|label|sticker)/i.test(e39);
+            const ratingIdx39 = [];
+            p.recommended_photos.forEach((entry39, i39) => {
+              if (typeof entry39 === 'string' && RATING39(entry39)) {
+                ratingIdx39.push(i39);
+              }
+            });
+            if (ratingIdx39.length === 1) {
+              const idx39 = ratingIdx39[0];
+              const entry39 = p.recommended_photos[idx39];
+              if (!/voltage/i.test(entry39)) {
+                const points39 = [];
+                if (/(model|serial)/i.test(entry39)) {
+                  points39.push('model number');
+                }
+                points39.push('voltage');
+                points39.push('wattage');
+                const list39 = `${points39.slice(0, -1).join(', ')} and ${points39[points39.length - 1]}`;
+                const completed39 = `Take a photo of the rating label or plate showing the exact ${list39}.`;
+                if (completed39 !== entry39) {
+                  const nextPhotos39 = p.recommended_photos.slice();
+                  nextPhotos39[idx39] = completed39;
+                  p.recommended_photos = nextPhotos39;
+                  appliedGuards.push('recommended_photos_dedupe');
+                }
+              }
             }
           }
         }
