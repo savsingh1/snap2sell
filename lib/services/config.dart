@@ -59,15 +59,38 @@ class AppConfig {
   /// Parsing lives in billing_config.dart; the billing layer itself is
   /// in billing_service.dart.
   ///
-  /// CONFIG REQUIRED: empty until the owner creates the products in
-  /// Play Console and decides the paid-tier shape (price, subscription
-  /// vs one-time, what it unlocks) — see docs/store-billing.md. While
-  /// empty, billing is fully inert: no store queries, no purchase UI
-  /// anywhere, and the app behaves exactly as the free app.
+  /// The paid-tier shape is DECIDED (Dec 3, 2026 — see
+  /// docs/store-billing.md): product `premium_monthly`, a $4.99/month
+  /// subscription for unlimited listings, configured as
+  /// `--dart-define=SNAP2SELL_PRODUCT_IDS=premium_monthly:subscription`.
+  /// The price itself lives in Play Console, never in the app. While
+  /// this is empty (the default build), billing is fully inert: no
+  /// store queries, no purchase UI anywhere, and the app behaves
+  /// exactly as the free app.
   static const String billingProductIds = String.fromEnvironment(
     'SNAP2SELL_PRODUCT_IDS',
     defaultValue: '',
   );
 
   static bool get hasBillingProducts => billingProductIds.trim().isNotEmpty;
+
+  /// URL of the purchase-verification endpoint (the verifyPurchase
+  /// Cloud Function in functions/verify-purchase/), injected at build
+  /// time:
+  ///   flutter run --dart-define=PURCHASE_VERIFY_URL=https://... \
+  ///               --dart-define=SNAP2SELL_PRODUCT_IDS=... (etc.)
+  ///
+  /// The endpoint checks a Play purchase token with Google server to
+  /// server and answers verified / unverified; only a verified answer
+  /// lifts the premium gate (BillingService.hasVerifiedEntitlement).
+  /// Empty (the default) means no verification backend is configured:
+  /// the app falls back to the placeholder verifier, purchases are
+  /// recorded on-device only, and the gate stays down — a build must
+  /// never ship to real users in that state with product ids set.
+  static const String purchaseVerifyUrl = String.fromEnvironment(
+    'PURCHASE_VERIFY_URL',
+    defaultValue: '',
+  );
+
+  static bool get hasPurchaseVerifyUrl => purchaseVerifyUrl.trim().isNotEmpty;
 }
