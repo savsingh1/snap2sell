@@ -589,6 +589,9 @@
 					"@executable_path/Frameworks",
 				);
 				DEVELOPMENT_TEAM = 3JNXRXUQ9M;
+				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "Apple Distribution";
+				PROVISIONING_PROFILE_SPECIFIER = "Snap2Sell App Store";
 				PRODUCT_BUNDLE_IDENTIFIER = ca.zoomindustries.snap2sell;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
