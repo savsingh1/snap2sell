@@ -3059,6 +3059,27 @@ functions.http('analyzeProduct', async (req, res) => {
             p.subcategory = mappedSubcat23;
             appliedGuards.push('subcategory_normalize');
           }
+          // Round 41 — commercial extension: the force-map
+          // above is keyed by the exact family string, and
+          // the model rotates that string too (round 40 T2:
+          // family "Commercial Conveyor Toaster" beside
+          // subcategory "Small Kitchen Appliances" — the
+          // map's 'Conveyor Toaster' key missed, and the
+          // generic subcategory shipped against the
+          // output's own commercial identification). When
+          // the output itself asserts "commercial" in its
+          // product name or its product family, the
+          // canonical commercial subcategory is forced the
+          // same way. An output with no commercial marker
+          // in either field is untouched, whatever its
+          // subcategory happens to say; other categories
+          // never enter this block.
+          if (p.subcategory !== 'Commercial Kitchen Appliances' &&
+              (/\bcommercial\b/i.test(typeof p.product_name === 'string' ? p.product_name : '') ||
+               /\bcommercial\b/i.test(typeof p.product_family === 'string' ? p.product_family : ''))) {
+            p.subcategory = 'Commercial Kitchen Appliances';
+            appliedGuards.push('subcategory_normalize');
+          }
         }
         // Round 32 — the same normalization for the Real
         // Estate flow: the model rotates property
@@ -5254,6 +5275,64 @@ functions.http('analyzeProduct', async (req, res) => {
                 }
               }
             }
+          }
+        }
+        // Round 41 guard — dangling fragment cleanup: a
+        // clause-removal guard can orphan the small word
+        // that introduced the clause it cut. Diagnosed on
+        // the round 40 live T13 output, whose description
+        // shipped "...wall outlet/switchboard; a. Verify
+        // the plug type and voltage compatibility before
+        // use." — plug_caution_restore's buyer-assumption
+        // normalize (round 37 v2) cuts a buyer clause from
+        // the region word its pattern matches ("US buyer
+        // should verify...", "North American buyer should
+        // verify..."), and when that clause sat after a
+        // semicolon inside a longer sentence, the article
+        // that belonged to it ("; a US buyer...") stood
+        // before the match start and survived the cut; the
+        // normalize then terminated the orphan and appended
+        // the standard caution behind it. Reproduced
+        // byte-for-byte offline from that model shape (the
+        // comma-clause form of the same normalize is clean:
+        // its cut starts at the comma, so the article goes
+        // with the clause). A corpus scan of all 897 saved
+        // live outputs (rounds 18-40) finds exactly one
+        // such fragment — that T13 output — and no sibling
+        // shapes. This final net removes a fragment that
+        // consists solely of an article plus punctuation,
+        // in the two shapes the mechanism produces:
+        // (a) after a semicolon ("; a." / "; an." /
+        // "; the.") — the fragment and its terminator
+        // become the plain sentence boundary, so the round
+        // 40 text ends "...wall outlet/switchboard. Verify
+        // the plug type..."; (b) as a standalone
+        // micro-sentence (". A. " — the same cut when the
+        // buyer sentence stood alone after a period) — the
+        // micro-sentence comes out and the boundary stays.
+        // A legitimate sentence that merely STARTS with an
+        // article is never touched: both shapes require
+        // the article to be followed immediately by its
+        // terminator, so "A plug is visible in the photo;
+        // verify..." (the standard caution itself) and
+        // content like "Model A" or "Class A" stand
+        // byte-identical, and nothing inside the caution
+        // sentence can match. Chain position: after
+        // recommended_photos_dedupe, the last guard that
+        // edits the description, and before
+        // edition_final_check, which reads the description
+        // but never edits it; brand_casing remains the
+        // literal last guard. Idempotent: the cleaned text
+        // carries no fragment for a re-feed to remove.
+        if (typeof p.short_description === 'string' && p.short_description) {
+          let desc41 = p.short_description;
+          desc41 = desc41.replace(/;\s*(?:a|an|the)\s*([.!?])(?=\s|$)/gi, '$1');
+          desc41 = desc41.replace(/(^|[.!?]\s+)(?:A|An|The)\s*[.!?](?=\s|$)/g,
+            (m41, lead41) => lead41.trimEnd());
+          desc41 = desc41.replace(/\s{2,}/g, ' ').trim();
+          if (desc41 !== p.short_description) {
+            p.short_description = desc41;
+            appliedGuards.push('dangling_fragment_cleanup');
           }
         }
         // Round 26 guard — edition final check (the T3
