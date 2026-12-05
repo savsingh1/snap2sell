@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'backend_purchase_verifier.dart';
 import 'billing_config.dart';
 import 'config.dart';
 import 'in_app_purchase_gateway.dart';
@@ -172,13 +173,15 @@ class PurchaseVerification {
 
 /// Verifies store purchases before an entitlement is treated as proven.
 ///
-/// TODO(store-billing): there is NO verification backend yet. Before a
-/// paid tier is switched on for real users, implement this against a
-/// Snap2Sell backend endpoint that validates the receipt/token with
-/// Google Play (Purchases API) / Apple (App Store Server API) and
-/// returns the verdict. Until then the app ships
+/// The production implementation is [BackendPurchaseVerifier]: it
+/// sends the purchase token to the verifyPurchase Cloud Function
+/// (functions/verify-purchase/), which validates it with the Google
+/// Play Developer API and returns the verdict. It is wired in only
+/// when the PURCHASE_VERIFY_URL dart-define is set (see
+/// [BillingService.fromAppConfig]); otherwise the app ships
 /// [UnverifiedPurchaseVerifier], which verifies NOTHING — see
-/// docs/store-billing.md.
+/// docs/store-billing.md. (An Apple mirror through this same seam,
+/// against the App Store Server API, comes with the iOS paid build.)
 abstract interface class PurchaseVerifier {
   Future<PurchaseVerification> verify(StorePurchase purchase);
 }
@@ -240,10 +243,20 @@ class BillingService extends ChangeNotifier {
 
   /// Production wiring: config from [AppConfig], the real store gateway
   /// behind a [LazyBillingGateway] so an unconfigured build never
-  /// constructs the store layer.
+  /// constructs the store layer. The verifier is the real backend
+  /// verifier when PURCHASE_VERIFY_URL is configured, and the
+  /// placeholder (verifies nothing, gate stays down) when it is not —
+  /// so a build with product ids but no verification URL can record
+  /// purchases but can never lift the premium gate.
   factory BillingService.fromAppConfig() => BillingService(
         products: parseBillingProductIds(AppConfig.billingProductIds),
         gateway: LazyBillingGateway(() => InAppPurchaseGateway()),
+        verifier: AppConfig.hasPurchaseVerifyUrl
+            ? BackendPurchaseVerifier(
+                verifyUrl: AppConfig.purchaseVerifyUrl,
+                appSecret: AppConfig.appApiSecret,
+              )
+            : const UnverifiedPurchaseVerifier(),
       );
 
   final List<BillingProductConfig> _configs;
@@ -282,9 +295,11 @@ class BillingService extends ChangeNotifier {
   bool get hasEntitlement => _ownedProductIds.isNotEmpty;
 
   /// True only when at least one owned purchase was confirmed by the
-  /// [PurchaseVerifier]. With the shipped [UnverifiedPurchaseVerifier]
-  /// this is always false — by design, until a verification backend
-  /// exists. Paid features must gate on THIS, never on [hasEntitlement].
+  /// [PurchaseVerifier]. With [UnverifiedPurchaseVerifier] (no
+  /// PURCHASE_VERIFY_URL configured) this is always false — by design.
+  /// With [BackendPurchaseVerifier] it is true only on the server's
+  /// verified answer. Paid features must gate on THIS, never on
+  /// [hasEntitlement].
   bool get hasVerifiedEntitlement => _verifiedProductIds.isNotEmpty;
 
   /// Product id with a purchase currently in flight, if any.
