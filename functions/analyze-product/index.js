@@ -4474,6 +4474,36 @@ functions.http('analyzeProduct', async (req, res) => {
         // Chain position: after caveat_dedupe, before
         // edition_final_check; brand_casing remains the
         // last guard.
+        //
+        // Round 36 extension (v2) — the name sentence: a
+        // thin description can carry NOTHING repairable by
+        // the two clauses above and still never name the
+        // product (round 35 T8: "The photos show two
+        // different units. The exact model cannot be
+        // determined from the photo." — accessories empty,
+        // colour a single value, so no clause could fire
+        // and the text never says what the item is). When
+        // neither clause appended, the product_name is
+        // non-empty, and the description does not already
+        // contain the product_name, one sentence is
+        // appended: "<product_name> in <colour>." when the
+        // colour field is a single non-empty value the
+        // text does not already mention, otherwise the
+        // bare "<product_name>." A 2+ value colour never
+        // reaches this clause (the colour clause above
+        // owns it, and when that clause was skipped only
+        // because a value already appears in the text, the
+        // colour fact is present and nothing is missing).
+        // The appended sentence names the product, so a
+        // re-feed contains the product_name and the guard
+        // cannot fire twice. The containment test accepts
+        // the name with parenthetical qualifiers removed
+        // (a description naming "Volkswagen Golf R32" has
+        // named the "Volkswagen Golf R32 (Mk4)"), and an
+        // edition-bearing name is never appended at all —
+        // copying it into the description would manufacture
+        // edition evidence for edition_final_check from the
+        // name itself.
         {
           const descA35 = typeof p.short_description === 'string'
             ? p.short_description : '';
@@ -4510,11 +4540,156 @@ functions.http('analyzeProduct', async (req, res) => {
                   appended35.push(`Colour: ${p.color.trim()}.`);
                 }
               }
+              // The containment test also accepts the
+              // name with parenthetical qualifiers removed
+              // ("Volkswagen Golf R32" for the name
+              // "Volkswagen Golf R32 (Mk4)"): a description
+              // that names the car without repeating the
+              // parenthetical generation marker HAS named
+              // the product, and accepting the core name
+              // keeps the guard idempotent across
+              // repeated_fact_dedupe, whose removal can
+              // leave a thin description that names the
+              // product in exactly that core form.
+              const name36 = typeof p.product_name === 'string'
+                ? p.product_name.trim() : '';
+              const coreName36 = name36
+                .replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+              const namePresent36 = !!name36 &&
+                (presentIn35(name36) ||
+                  (coreName36 && coreName36 !== name36 &&
+                    presentIn35(coreName36)));
+              // An edition-bearing name ("... Supreme
+              // Edition") is never appended: the edition
+              // machinery downstream (edition_final_check)
+              // judges the name against INDEPENDENT
+              // description and placard evidence, and
+              // copying the name into the description
+              // would manufacture that evidence from the
+              // name itself — the circularity the round 26
+              // final check exists to police.
+              const nameHasEdition36 = /\b[A-Za-z]+\s+Edition\b/.test(name36);
+              if (appended35.length === 0 && name36 && !namePresent36 &&
+                  !nameHasEdition36) {
+                const colourVals36 = typeof p.color === 'string'
+                  ? p.color.split(',').map((s) => s.trim()).filter(Boolean)
+                  : [];
+                if (colourVals36.length === 1 &&
+                    !presentIn35(colourVals36[0])) {
+                  appended35.push(`${p.product_name.trim()} in ${colourVals36[0]}.`);
+                } else if (colourVals36.length <= 1) {
+                  appended35.push(`${p.product_name.trim()}.`);
+                }
+              }
               if (appended35.length > 0) {
                 const base35 = descA35.replace(/\s+$/, '');
                 p.short_description = `${base35}${/[.!?]$/.test(base35) ? '' : '.'} ${appended35.join(' ')}`;
                 appliedGuards.push('description_facts_repair');
               }
+            }
+          }
+        }
+        // Round 36 guard — repeated fact dedupe: the
+        // model can state the same fact twice, the second
+        // time as a "Note that..." afterthought that also
+        // smuggles in an unsupported assumption (round 35
+        // T5: "...shown in right-hand-drive configuration
+        // with multi-spoke alloy wheels, front R32 grille
+        // badging. Note that this vehicle is right-hand
+        // drive, relevant for North American buyers." —
+        // the drive side is stated twice and the note adds
+        // a buyer-location assumption nothing supports).
+        // When the description carries 2+ mentions of
+        // right-hand drive and one of them sits inside a
+        // sentence beginning "Note that", that whole
+        // sentence comes out. A repeated mention in any
+        // other sentence shape is left alone (report-only:
+        // removing mid-sentence text risks breaking the
+        // surviving sentence). Idempotent: after the
+        // removal only one mention remains. Chain
+        // position: after description_facts_repair, before
+        // edition_final_check, so the edition check still
+        // judges the final text.
+        {
+          const descB36 = typeof p.short_description === 'string'
+            ? p.short_description : '';
+          if (descB36.trim()) {
+            const rhdCount36 = (descB36.match(/right-hand[- ]drive/gi) || []).length;
+            if (rhdCount36 >= 2) {
+              const sentencesB36 = descB36.split(/(?<=[.!?])\s+/);
+              const keptB36 = [];
+              let changedB36 = false;
+              for (const s36 of sentencesB36) {
+                if (!changedB36 && /^note that\b/i.test(s36.trim()) &&
+                    /right-hand[- ]drive/i.test(s36)) {
+                  changedB36 = true;
+                  continue;
+                }
+                keptB36.push(s36);
+              }
+              if (changedB36) {
+                const deduped36 = keptB36.join(' ')
+                  .replace(/\s+/g, ' ')
+                  .replace(/\s+([.!?])/g, '$1')
+                  .trim();
+                if (deduped36 && deduped36 !== descB36) {
+                  p.short_description = deduped36;
+                  appliedGuards.push('repeated_fact_dedupe');
+                }
+              }
+            }
+          }
+        }
+        // Round 36 guard — recommended photos dedupe: the
+        // model often asks for the same photo twice in
+        // different words (round 35 T2 asked for the specs
+        // label and then the rating plate; T13 the same
+        // pair; T6 asked for mileage on the dashboard and
+        // then the odometer again). Entries are deduped by
+        // purpose signature, keeping the FIRST entry of
+        // each signature: rating_plate (a rating /
+        // specification / model word together with a
+        // plate / label / sticker word) and odometer (an
+        // odometer or mileage word). Entries matching no
+        // signature always stay, and a signature seen once
+        // changes nothing, so single asks — a model number
+        // on a bottom case, one VIN sticker, one box label
+        // — are untouched. Recognized outputs only;
+        // refusals carry their own fixed ask lists.
+        // Idempotent: after dedupe each signature appears
+        // at most once. Chain position: after
+        // description_facts_repair (nothing later in the
+        // chain rewrites recommended_photos), before
+        // edition_final_check.
+        {
+          if (p.recognized && Array.isArray(p.recommended_photos) &&
+              p.recommended_photos.length > 1) {
+            const SIGS36 = [
+              (e36) => /(rating|specifications?|model)/i.test(e36) &&
+                /(plate|label|sticker)/i.test(e36),
+              (e36) => /(odometer|mileage)/i.test(e36),
+            ];
+            const seen36 = new Set();
+            const keptPhotos36 = [];
+            let dropped36 = false;
+            for (const entry36 of p.recommended_photos) {
+              if (typeof entry36 !== 'string') {
+                keptPhotos36.push(entry36);
+                continue;
+              }
+              let sig36 = -1;
+              for (let k36 = 0; k36 < SIGS36.length; k36++) {
+                if (SIGS36[k36](entry36)) { sig36 = k36; break; }
+              }
+              if (sig36 >= 0) {
+                if (seen36.has(sig36)) { dropped36 = true; continue; }
+                seen36.add(sig36);
+              }
+              keptPhotos36.push(entry36);
+            }
+            if (dropped36) {
+              p.recommended_photos = keptPhotos36;
+              appliedGuards.push('recommended_photos_dedupe');
             }
           }
         }
