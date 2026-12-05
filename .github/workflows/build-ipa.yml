@@ -19,14 +19,30 @@ jobs:
         run: |
           mkdir -p ~/private_keys
           echo "${{ secrets.ASC_API_KEY_P8 }}" | cat > ~/private_keys/AuthKey_${{ secrets.ASC_API_KEY_ID }}.p8
-          ls -la ~/private_keys
+
+      - name: Install distribution certificate and provisioning profile
+        env:
+          CERT_P12_BASE64: ${{ secrets.DISTRIBUTION_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.DISTRIBUTION_CERT_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          CERT_PATH=$RUNNER_TEMP/dist_cert.p12
+          echo -n "$CERT_P12_BASE64" | base64 --decode > $CERT_PATH
+          security create-keychain -p "$CERT_PASSWORD" build.keychain-db
+          security default-keychain -s build.keychain-db
+          security unlock-keychain -p "$CERT_PASSWORD" build.keychain-db
+          security import $CERT_PATH -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k build.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$CERT_PASSWORD" build.keychain-db
+          security list-keychains -d user -s build.keychain-db login.keychain-db
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo -n "$PROFILE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/c3177eb3-989e-453d-98b6-7dfe5ee5badf.mobileprovision
 
       - run: flutter pub get
 
       - run: flutter analyze
 
-      - name: Build IPA (automatic signing via API key)
-        run: flutter build ipa --release --export-options-plist=ios/ExportOptions.plist --dart-define=AI_BACKEND_URL=${{ secrets.AI_BACKEND_URL }} --dart-define=APP_API_SECRET=${{ secrets.APP_API_SECRET }}
+      - name: Build IPA (manual signing)
+        run: flutter build ipa --release --export-options-plist=ios/ExportOptionsManual.plist --dart-define=AI_BACKEND_URL=${{ secrets.AI_BACKEND_URL }} --dart-define=APP_API_SECRET=${{ secrets.APP_API_SECRET }}
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
