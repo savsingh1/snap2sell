@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/ai_analysis_result.dart';
 import '../models/item.dart';
+import '../services/account_service.dart';
 import '../services/ai_logger.dart';
 import '../services/ai_service.dart';
 import '../services/billing_service.dart';
@@ -38,7 +39,9 @@ class AppState extends ChangeNotifier {
     ImageService? imageService,
     BillingService? billing,
     FreemiumQuota? freemiumQuota,
+    AccountService? accountService,
   })  : _billing = billing,
+        _accountService = accountService,
         _quota = freemiumQuota ?? FreemiumQuota(),
         _storage = storage ?? LocalStorageService(),
         _listing = listing ?? ListingService(),
@@ -65,6 +68,10 @@ class AppState extends ChangeNotifier {
   /// Store billing service, when one was injected (tests). The real one
   /// is created lazily by the [billing] getter.
   BillingService? _billing;
+
+  /// Accounts service, when one was injected (tests). The real one is
+  /// created lazily by the [account] getter.
+  AccountService? _accountService;
 
   /// Freemium listing allowance record (finalized listings this
   /// calendar month). Always tracked in memory; only consulted — and
@@ -182,6 +189,15 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       // Optional plumbing; the free app loads regardless.
     }
+    // Accounts: restore the signed-in session when this build has an
+    // accounts endpoint. Unconfigured builds skip this entirely, and a
+    // restore failure (offline, dead token) simply leaves the user
+    // signed out — the app is fully usable either way.
+    try {
+      _accountUsername = await account.restoreSession();
+    } catch (_) {
+      _accountUsername = null;
+    }
     _loaded = true;
     notifyListeners();
   }
@@ -229,6 +245,81 @@ class AppState extends ChangeNotifier {
   /// at least one configured product. NOT proof of payment — see
   /// [BillingService.hasVerifiedEntitlement] before gating anything.
   bool get hasPremiumEntitlement => billing.hasEntitlement;
+
+  // ----- accounts -----------------------------------------------------------
+  // Optional username accounts (functions/accounts/). Config-gated
+  // exactly like billing: with no ACCOUNTS_URL at build time nothing
+  // here is reachable, no account UI exists, and the app behaves
+  // exactly as the account-less app. Signing in is never required —
+  // listings stay on the device, signed in or out.
+
+  /// The accounts service. Created lazily so merely constructing
+  /// [AppState] never touches the network or secure storage.
+  AccountService get account => _accountService ??=
+      AccountService.fromAppConfig();
+
+  /// True when an accounts endpoint was configured at build time.
+  /// Account UI (the Profile section) exists only then.
+  bool get accountsConfigured => account.isConfigured;
+
+  String? _accountUsername;
+
+  /// The signed-in username (display case), or null when signed out.
+  String? get accountUsername => _accountUsername;
+
+  bool get isSignedIn => _accountUsername != null;
+
+  /// Creates an account and signs in with it. Returns the service
+  /// result so the UI can show the server's reason on failure.
+  Future<AccountResult> signUp({
+    required String username,
+    required String password,
+    String? email,
+  }) async {
+    final result = await account.register(
+      username: username,
+      password: password,
+      email: email,
+    );
+    if (result.ok) {
+      _accountUsername = result.username;
+      notifyListeners();
+    }
+    return result;
+  }
+
+  /// Signs in to an existing account.
+  Future<AccountResult> signIn({
+    required String username,
+    required String password,
+  }) async {
+    final result =
+        await account.login(username: username, password: password);
+    if (result.ok) {
+      _accountUsername = result.username;
+      notifyListeners();
+    }
+    return result;
+  }
+
+  /// Signs out on this device. The account itself still exists.
+  Future<void> signOutAccount() async {
+    await account.signOut();
+    _accountUsername = null;
+    notifyListeners();
+  }
+
+  /// Permanently deletes the account (the server re-verifies the
+  /// password). On success this device is signed out. Listings on the
+  /// device are unaffected — they were never the server's.
+  Future<AccountResult> deleteAccount({required String password}) async {
+    final result = await account.deleteAccount(password: password);
+    if (result.ok) {
+      _accountUsername = null;
+      notifyListeners();
+    }
+    return result;
+  }
 
   // ----- freemium listing quota -------------------------------------------
   // Config-gated exactly like billing (docs/store-billing.md): in the
