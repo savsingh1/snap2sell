@@ -1,7 +1,7 @@
 name: snap2sell
 description: "Snap2Sell — Snap it. Sell it. Done. AI-powered resale listing app."
 publish_to: "none"
-version: 0.1.2+4
+version: 0.2.0+5
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -24,6 +24,12 @@ dependencies:
 
   # Local-first persistence (Firebase-ready abstraction in storage_service.dart)
   shared_preferences: ^2.2.2
+
+  # Secure storage for the accounts session token (Keychain /
+  # Keystore). Used ONLY by the accounts feature, which is inert
+  # unless ACCOUNTS_URL is configured at build time — see
+  # services/account_service.dart.
+  flutter_secure_storage: ^10.3.1
 
   # HTTP for the secure analysis backend
   http: ^1.2.1
