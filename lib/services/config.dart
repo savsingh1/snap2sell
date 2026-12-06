@@ -93,4 +93,24 @@ class AppConfig {
   );
 
   static bool get hasPurchaseVerifyUrl => purchaseVerifyUrl.trim().isNotEmpty;
+
+  /// URL of the accounts endpoint (the accounts Cloud Function in
+  /// functions/accounts/), injected at build time:
+  ///   flutter run --dart-define=ACCOUNTS_URL=https://... \
+  ///               --dart-define=AI_BACKEND_URL=... (etc.)
+  ///
+  /// Accounts are OPTIONAL and additive: the app is fully usable
+  /// signed out, listings stay on the device either way, and an
+  /// account only gives the user a username identity (and, later, a
+  /// way to carry premium across devices). Empty (the default) means
+  /// accounts are not configured in this build: no account UI exists
+  /// anywhere, no account network calls are made, and the app behaves
+  /// exactly as the account-less app — see
+  /// services/account_service.dart.
+  static const String accountsUrl = String.fromEnvironment(
+    'ACCOUNTS_URL',
+    defaultValue: '',
+  );
+
+  static bool get hasAccountsUrl => accountsUrl.trim().isNotEmpty;
 }
