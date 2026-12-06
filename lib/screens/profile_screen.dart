@@ -6,6 +6,7 @@ import '../models/item.dart';
 import '../providers/app_state.dart';
 import '../services/app_version.dart';
 import '../widgets/capture_helpers.dart';
+import 'account_screen.dart';
 import 'payment_methods_screen.dart';
 import 'premium_screen.dart';
 
@@ -83,7 +84,14 @@ class ProfileScreen extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          // Accounts: this whole section exists ONLY when an accounts
+          // endpoint was configured at build time (ACCOUNTS_URL). In
+          // the default build there is no account UI anywhere — see
+          // services/account_service.dart.
+          if (appState.accountsConfigured) ...[
+            _AccountSection(appState: appState),
+            const SizedBox(height: 16),
+          ],
           Card(
             child: Column(
               children: [
@@ -183,6 +191,206 @@ class ProfileScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The Profile account section (accounts-configured builds only).
+///
+/// Signed out: a Sign Up button and a Sign In option. Signed in: the
+/// username, Sign Out, and Delete Account behind a password
+/// confirmation dialog. The app remains fully usable signed out, and
+/// the section says so — an account is an identity, never a gate.
+class _AccountSection extends StatelessWidget {
+  const _AccountSection({required this.appState});
+
+  final AppState appState;
+
+  @override
+  Widget build(BuildContext context) {
+    final username = appState.accountUsername;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.account_circle_rounded,
+                    color: SnapColors.primary, size: 22),
+                SizedBox(width: 8),
+                Text(
+                  'Account',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (username == null) ...[
+              const Text(
+                'Create an account or sign in. Your listings stay on '
+                'this device either way — the app works fully signed out.',
+                style: TextStyle(color: SnapColors.textMuted, height: 1.45),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const AccountScreen(startWithSignUp: true),
+                        ),
+                      ),
+                      child: const Text('Sign Up'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const AccountScreen(startWithSignUp: false),
+                        ),
+                      ),
+                      child: const Text('Sign In'),
+                    ),
+                  ),
+                ],
+              ),
+            ] else ...[
+              Text(
+                'Signed in as $username',
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton(
+                onPressed: () async {
+                  await appState.signOutAccount();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Signed out.')),
+                    );
+                  }
+                },
+                child: const Text('Sign Out'),
+              ),
+              const SizedBox(height: 4),
+              TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const _DeleteAccountDialog(),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+                child: const Text('Delete Account'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Delete-account confirmation: explains that deletion is permanent
+/// and requires the account password (the server re-verifies it).
+/// Listings on the device are not deleted — they were never the
+/// server's.
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _password = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _delete() async {
+    if (_password.text.isEmpty) {
+      setState(() => _error = 'Enter your password to confirm.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final result =
+        await context.read<AppState>().deleteAccount(password: _password.text);
+    if (!mounted) return;
+    if (result.ok) {
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Account deleted.')),
+      );
+    } else {
+      setState(() {
+        _busy = false;
+        _error = result.message ?? 'Something went wrong. Try again.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Delete Account'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'This permanently deletes your Snap2Sell account. It '
+            'cannot be undone, and the username is released for anyone '
+            'to register. Your listings on this device are not '
+            'deleted.',
+            style: TextStyle(height: 1.45),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _password,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: 'Password'),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _error!,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.error,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: _busy ? null : _delete,
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.error,
+          ),
+          child: Text(_busy ? 'Deleting…' : 'Delete Account'),
+        ),
+      ],
     );
   }
 }
