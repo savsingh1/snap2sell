@@ -189,17 +189,22 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       // Optional plumbing; the free app loads regardless.
     }
+    // The app is usable from here: mark it loaded BEFORE the accounts
+    // session restore below, so a slow or hung restore (Keychain read,
+    // dead network) can never hold up the first screens. The restore
+    // result lands with its own notify when it resolves.
+    _loaded = true;
+    notifyListeners();
     // Accounts: restore the signed-in session when this build has an
     // accounts endpoint. Unconfigured builds skip this entirely, and a
     // restore failure (offline, dead token) simply leaves the user
     // signed out — the app is fully usable either way.
     try {
       _accountUsername = await account.restoreSession();
+      if (_accountUsername != null) notifyListeners();
     } catch (_) {
       _accountUsername = null;
     }
-    _loaded = true;
-    notifyListeners();
   }
 
   Future<void> _persist() => _storage.saveItems(_items);
