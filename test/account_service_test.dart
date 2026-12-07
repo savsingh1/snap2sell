@@ -41,6 +41,36 @@ class _MemoryTokenStore implements TokenStore {
   Future<void> clear() async => token = null;
 }
 
+/// A token store whose every operation throws, standing in for a
+/// platform secure-storage failure at launch (Keychain error, plugin
+/// failure). The accounts system must absorb this completely.
+class _ThrowingTokenStore implements TokenStore {
+  @override
+  Future<String?> read() async => throw StateError('keychain unavailable');
+
+  @override
+  Future<void> write(String token) async =>
+      throw StateError('keychain unavailable');
+
+  @override
+  Future<void> clear() async => throw StateError('keychain unavailable');
+}
+
+/// An account service whose restore throws outright, standing in for
+/// any unexpected failure inside the restore itself. AppState.init
+/// must absorb this and still finish loading, signed out.
+class _ThrowingRestoreService extends AccountService {
+  _ThrowingRestoreService()
+      : super(
+          accountsUrl: 'https://accounts.example.test',
+          appSecret: 'test-secret',
+        );
+
+  @override
+  Future<String?> restoreSession() async =>
+      throw StateError('restore exploded');
+}
+
 class _FakeStorage implements StorageService {
   @override
   Future<List<Item>> loadItems() async => <Item>[];
@@ -107,7 +137,7 @@ class _FakeAccountsServer {
 
 AccountService _service(
   http_testing.MockClientHandler handler, {
-  _MemoryTokenStore? store,
+  TokenStore? store,
   String accountsUrl = 'https://accounts.example.test',
 }) =>
     AccountService(
@@ -223,6 +253,21 @@ void main() {
           reason: 'a flaky connection must not sign the user out');
     });
 
+    test('restoreSession returns null when the token store throws on read',
+        () async {
+      var calls = 0;
+      final service = _service(
+        (_) async {
+          calls++;
+          return http.Response('{}', 200);
+        },
+        store: _ThrowingTokenStore(),
+      );
+
+      expect(await service.restoreSession(), isNull);
+      expect(calls, 0, reason: 'no token could be read, so no HTTP call');
+    });
+
     test('restoreSession without a token makes no HTTP call', () async {
       var calls = 0;
       final service = _service((_) async {
@@ -326,6 +371,29 @@ void main() {
       await state.signIn(username: 'Alice', password: 'hunter2pass');
       final deleted = await state.deleteAccount(password: 'hunter2pass');
       expect(deleted.ok, isTrue);
+      expect(state.isSignedIn, isFalse);
+      expect(state.accountUsername, isNull);
+    });
+
+    test('init completes signed out when the token store throws on read',
+        () async {
+      final service = _service(
+        _FakeAccountsServer().call,
+        store: _ThrowingTokenStore(),
+      );
+
+      // Must not throw: a secure-storage failure at launch resolves
+      // to a loaded, signed-out app state.
+      final state = await stateWith(service);
+      expect(state.isLoaded, isTrue);
+      expect(state.accountsConfigured, isTrue);
+      expect(state.isSignedIn, isFalse);
+      expect(state.accountUsername, isNull);
+    });
+
+    test('init completes signed out when restore itself throws', () async {
+      final state = await stateWith(_ThrowingRestoreService());
+      expect(state.isLoaded, isTrue);
       expect(state.isSignedIn, isFalse);
       expect(state.accountUsername, isNull);
     });
