@@ -103,6 +103,12 @@ class AccountService {
 
   static const Duration _timeout = Duration(seconds: 20);
 
+  /// Hard deadline for the whole launch-time session restore. Secure
+  /// storage and the network are both outside our control at launch:
+  /// a hung Keychain read or a dead network must resolve to "signed
+  /// out for this launch", never to a stuck or crashed startup.
+  static const Duration _restoreDeadline = Duration(seconds: 5);
+
   /// True when this build was given an accounts endpoint. The account
   /// UI exists only then.
   bool get isConfigured => accountsUrl.trim().isNotEmpty;
@@ -162,7 +168,20 @@ class AccountService {
   /// invalid token is cleared silently), or the service cannot be
   /// reached (the token is KEPT then — a flaky connection must not
   /// sign the user out).
+  ///
+  /// This NEVER throws and NEVER hangs: the restore runs under
+  /// [_restoreDeadline], and any failure at all — the storage plugin
+  /// throwing, a malformed stored value, a transport error — resolves
+  /// to null (signed out). Launch depends on that guarantee.
   Future<String?> restoreSession() async {
+    try {
+      return await _restoreSession().timeout(_restoreDeadline);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _restoreSession() async {
     if (!isConfigured) return null;
     String? token;
     try {
